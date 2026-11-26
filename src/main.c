@@ -1,44 +1,273 @@
 #include "engine.h"
+#include "tokenizer.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    const char *model, *kernels, *file, *prompt, *effort, *dump;
+    int context, batch, generate, bench_prompt, report;
+    unsigned seed;
+    float temperature;
+    bool raw, benchmark, tokenize, special;
+} Options;
+
+static void usage(FILE *out) {
+    fputs(
+        "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
+        "Usage: ./run.sh [64k|64k-low-scratch] -p TEXT [options]\n"
+        "       ./run.sh bench --prompt-tokens COUNT [options]\n"
+        "       ./run.sh tokenize --raw -p TEXT\n\n"
+        "  -p, --prompt TEXT       Text prompt\n"
+        "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
+        "  -n, --generate N       Maximum generated tokens (default 256, bench 128)\n"
+        "  --raw                  Base completion without the chat template\n"
+        "  --effort LEVEL         none, minimal, low, medium, high, or max (default high)\n"
+        "  --temperature N        Sampling temperature (default 1, bench 0)\n"
+        "  --seed N               Set the sampling seed\n"
+        "  --model PATH           Override the default GGUF\n"
+        "  --context N            Override preset context length\n"
+        "  --batch N              Override prompt microbatch (1–256)\n"
+        "  --show-special         Print control tokens along with generated text\n"
+        "  --report-every N       Benchmark window size in tokens (default 256)\n"
+        "  --prompt-tokens N      Benchmark prompt size (repeat or truncate input)\n"
+        "  --dump-logits PATH     Save last prompt logits as little-endian FP32\n",
+        out);
+}
+
+static int number(const char *text, int min, int max) {
+    errno = 0;
+    char *end;
+    long value = strtol(text, &end, 10);
+    if (errno || *end || end == text || value < min || value > max) fail("Invalid numeric argument %s", text);
+    return value;
+}
+
+static float real_number(const char *text) {
+    errno = 0;
+    char *end;
+    float value = strtof(text, &end);
+    if (errno || *end || end == text || !isfinite(value) || value < 0) fail("Invalid temperature %s", text);
+    return value;
+}
+
+static const char *argument(int argc, char **argv, int *i) {
+    if (*i + 1 >= argc) fail("Missing value for %s", argv[*i]);
+    return argv[++*i];
+}
+
+static const char *effort_value(const char *name) {
+    static const char *names[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
+    static const char *values[] = {"0", "0.1", "0.2", "0.7", "0.9", "0.99", "0.99"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
+        if (!strcmp(name, names[i])) return values[i];
+    fail("Unknown effort level %s", name);
+}
+
+static Options options(int argc, char **argv) {
+    Options opt = {
+        .model = getenv("INK_MODEL"), .kernels = getenv("INK_KERNELS"), .effort = "0.9",
+        .context = 65536, .batch = 64, .generate = 256, .report = 256, .temperature = 1.f,
+        .seed = (unsigned)time(nullptr)
+    };
+    int i = 1;
+    if (argc > 1 && !strcmp(argv[1], "64k")) {
+        ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "64k-low-scratch")) {
+        opt.batch = 16;
+        ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "bench")) {
+        opt.benchmark = true;
+        opt.raw = true;
+        opt.generate = 128;
+        opt.temperature = 0;
+        opt.bench_prompt = 2048;
+        ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "tokenize")) {
+        opt.tokenize = true;
+        ++i;
+    }
+
+    for (; i < argc; ++i) {
+        const char *a = argv[i];
+#define IS(name) (!strcmp(a, name))
+#define VALUE() argument(argc, argv, &i)
+        if (IS("--help") || IS("-h")) { usage(stdout); exit(EXIT_SUCCESS); }
+        else if (IS("--prompt") || IS("-p")) opt.prompt = VALUE();
+        else if (IS("--file") || IS("-f")) opt.file = VALUE();
+        else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
+        else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
+        else if (IS("--batch")) opt.batch = number(VALUE(), 1, 256);
+        else if (IS("--prompt-tokens")) opt.bench_prompt = number(VALUE(), 1, 1048576);
+        else if (IS("--report-every")) opt.report = number(VALUE(), 1, 1048576);
+        else if (IS("--seed")) opt.seed = number(VALUE(), 0, INT32_MAX);
+        else if (IS("--temperature")) opt.temperature = real_number(VALUE());
+        else if (IS("--effort")) opt.effort = effort_value(VALUE());
+        else if (IS("--model")) opt.model = VALUE();
+        else if (IS("--dump-logits")) opt.dump = VALUE();
+        else if (IS("--raw")) opt.raw = true;
+        else if (IS("--show-special")) opt.special = true;
+        else fail("Unknown argument %s (see --help)", a);
+#undef VALUE
+#undef IS
+    }
+    if (opt.file && opt.prompt) fail("Use either --file or --prompt");
+    if (!opt.benchmark && opt.bench_prompt) fail("--prompt-tokens requires bench mode");
+    if (!opt.model || !opt.kernels) fail("Use ./run.sh or set both INK_MODEL and INK_KERNELS");
+    return opt;
+}
+
+static Text read_prompt(const char *path) {
+    FILE *file = strcmp(path, "-") ? fopen(path, "rb") : stdin;
+    if (!file) fail("Cannot open prompt file %s", path);
+    size_t length = 0, cap = 8192;
+    char *text = allocate(cap, 1);
+    while (!feof(file)) {
+        if (length == cap) {
+            if (cap >= (size_t)1 << 28) fail("Prompt file exceeds 256 MiB");
+            cap *= 2;
+            char *next = realloc(text, cap);
+            if (!next) fail("Cannot grow prompt buffer");
+            text = next;
+        }
+        length += fread(text + length, 1, cap - length, file);
+        if (ferror(file)) fail("Cannot read prompt file %s", path);
+    }
+    if (file != stdin) fclose(file);
+    return (Text){text, length};
+}
 
 static double seconds(void) {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) fail("Cannot read monotonic clock");
     return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2 || argc > 5) fail("Usage: inkdna2 MODEL [CONTEXT [BATCH [TOKENS]]]");
-    int context = argc > 2 ? atoi(argv[2]) : 65536;
-    int batch = argc > 3 ? atoi(argv[3]) : 16;
-    int count = argc > 4 ? atoi(argv[4]) : 1;
-    if (count < 1 || count > context) fail("Invalid test token count");
-    Gguf g = gguf_open(argv[1]);
-    Engine *e = engine_open(&g, "build/kernels.co", context, batch);
-    int *tokens = allocate(count, sizeof *tokens);
-    for (int i = 0; i < count; ++i) tokens[i] = 100;
-    int vocab = engine_vocab(e);
-    float *logits = allocate(vocab, sizeof *logits);
-    double start = seconds();
-    for (int i = 0; i < count;) {
-        int n = count - i < batch ? count - i : batch;
-        engine_submit(e, tokens + i, n, i + n == count ? logits : nullptr);
-        i += n;
-    }
-    double elapsed = seconds() - start;
+static unsigned random_u32(unsigned *rng) {
+    unsigned x = *rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *rng = x;
+}
+
+static int sample(float *logits, int vocab, float temp, unsigned *rng) {
     int best = 0;
     for (int i = 0; i < vocab; ++i) {
-        if (!isfinite(logits[i])) fail("Nonfinite inference output at %d", i);
+        if (!isfinite(logits[i])) fail("Nonfinite logit for token %d", i);
         if (logits[i] > logits[best]) best = i;
     }
-    printf("Context %d batch %d tokens %d in %.3fs (%.2f tok/s), greedy %d logit %.5f\n",
-           context, batch, count, elapsed, count / elapsed, best, logits[best]);
-    engine_close(e);
+    if (temp == 0) return best;
+    const float peak = logits[best];
+    double sum = 0;
+    for (int i = 0; i < vocab; ++i) sum += logits[i] = expf((logits[i] - peak) / temp);
+    double point = (random_u32(rng) / 4294967296.0) * sum;
+    for (int i = 0; i < vocab; ++i)
+        if ((point -= logits[i]) < 0) return i;
+    return best;
+}
+
+static void save_logits(const char *path, const float *logits, size_t n) {
+    FILE *file = fopen(path, "wb");
+    if (!file) fail("Cannot open logits output %s", path);
+    if (fwrite(logits, sizeof *logits, n, file) != n || fclose(file)) fail("Cannot write logits output %s", path);
+}
+
+static void report(const char *phase, int start, int count, double elapsed) {
+    fprintf(stderr, "%s [%d,%d) %d tokens %.3f s %.2f tokens/s\n",
+            phase, start, start + count, count, elapsed, count / elapsed);
+}
+
+int main(int argc, char **argv) {
+    Options opt = options(argc, argv);
+    Gguf g = gguf_open(opt.model);
+    Tokenizer *t = tokenizer_open(&g);
+    if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {
+        fputs("Prompt> ", stderr);
+        char *line = nullptr;
+        size_t capacity = 0;
+        if (getline(&line, &capacity, stdin) < 0) fail("No prompt supplied");
+        opt.prompt = line;
+    }
+    const char *default_prompt =
+        "The quick brown fox jumps over the lazy dog. The sentence uses each letter of the English alphabet. "
+        "Typography samples often include it to show how a font renders lowercase letters. ";
+    Text prompt = opt.file ? read_prompt(opt.file) : opt.prompt ? (Text){opt.prompt, strlen(opt.prompt)} :
+        opt.benchmark ? (Text){default_prompt, strlen(default_prompt)} : read_prompt("-");
+    Tokens tokens = {};
+    if (opt.raw) tokenizer_encode(t, prompt, &tokens);
+    else tokenizer_chat(t, prompt, opt.effort, &tokens);
+    if (!tokens.count) fail("Empty prompt");
+    if (opt.tokenize) {
+        for (size_t i = 0; i < tokens.count; ++i) printf("%s%d", i ? " " : "", tokens.data[i]);
+        putchar('\n');
+    } else {
+        if (opt.benchmark) {
+            size_t source_count = tokens.count;
+            for (size_t i = source_count; i < (size_t)opt.bench_prompt; ++i)
+                tokens_push(&tokens, tokens.data[i % source_count]);
+            tokens.count = opt.bench_prompt;
+        }
+        size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
+        if (context_use > (size_t)opt.context)
+            fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
+        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch);
+        int vocab = engine_vocab(e);
+        float *logits = allocate(vocab, sizeof *logits);
+        double start = seconds(), window_start = start;
+        int window = 0;
+        int need_logits = opt.generate || opt.dump;
+        for (int i = 0; i < (int)tokens.count;) {
+            int count = tokens.count - i;
+            if (count > opt.batch) count = opt.batch;
+            if (opt.benchmark && count > opt.report - (i - window)) count = opt.report - (i - window);
+            bool last = i + count == (int)tokens.count;
+            engine_submit(e, tokens.data + i, count, last && need_logits ? logits : nullptr);
+            i += count;
+            if (opt.benchmark && (i - window >= opt.report || last)) {
+                double now = seconds();
+                report("prefill-window", window, i - window, now - window_start);
+                window = i;
+                window_start = now;
+            }
+        }
+        report("prefill", 0, tokens.count, seconds() - start);
+        if (opt.dump) save_logits(opt.dump, logits, vocab);
+        unsigned rng = opt.seed ? opt.seed : 1;
+        start = window_start = seconds();
+        int decoded = 0, emitted = 0;
+        int prefill_end = engine_position(e);
+        window = 0;
+        for (; emitted < opt.generate; ++emitted) {
+            int token = sample(logits, vocab, opt.temperature, &rng);
+            if (!opt.benchmark) {
+                if (tokenizer_stop(t, token)) break;
+                Text piece = tokenizer_piece(t, token, opt.special);
+                if (piece.size) fwrite(piece.data, 1, piece.size, stdout);
+                fflush(stdout);
+            }
+            if (engine_position(e) >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate)) break;
+            engine_submit(e, &token, 1, logits);
+            ++decoded;
+            if (opt.benchmark && (decoded - window >= opt.report || decoded == opt.generate)) {
+                double now = seconds();
+                report("decode-window", prefill_end + window, decoded - window, now - window_start);
+                window = decoded;
+                window_start = now;
+            }
+        }
+        if (decoded) report("decode", prefill_end, decoded, seconds() - start);
+        if (!opt.benchmark && opt.generate) putchar('\n');
+        free(logits);
+        engine_close(e);
+    }
+    if (opt.file || (!opt.prompt && !opt.benchmark)) free((char *)prompt.data);
+    free(tokens.data);
+    tokenizer_close(t);
     gguf_close(&g);
-    free(logits);
-    free(tokens);
 }
