@@ -3,7 +3,7 @@
 Build with `./build.sh`. Run `./run.sh --help` for the standalone CLI.
 The target is the installed Inkling-2-Mini-UD-Q2_K_XL GGUF and Radeon RX 6750 XT (Navi 22, gfx1030 target).
 
-Implement the engine and command-line interface in C11. Build GPU kernels with HIP's AMD compiler, using C-style code and limiting compiler-specific syntax to GPU declarations, intrinsics, launches, and the C ABI boundary.
+Implement the engine and command-line interface in C23. Build GPU kernels with HIP's AMD compiler, using C-style code and limiting compiler-specific syntax to GPU declarations, intrinsics, launches, and the C ABI boundary.
 
 The acceptance targets are at least 65,536 tokens of context and sustained throughput of at least 25 generated tokens/s and 500 prompt tokens/s as the context fills. Provide CLI presets, reproducible benchmarks, user documentation, and Git commits at key checkpoints.
 
