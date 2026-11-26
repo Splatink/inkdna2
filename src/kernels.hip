@@ -1,0 +1,369 @@
+#include <hip/hip_runtime.h>
+#include "kernel_types.h"
+#include "quant_device.h"
+
+__device__ inline float wave_sum(float value) {
+    for (int delta = wave / 2; delta; delta /= 2) value += __shfl_down(value, delta, wave);
+    return __shfl(value, 0, wave);
+}
+
+__device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, const float *input, float *output, const int *ids, int input_stride) {
+    const int row = blockIdx.x * 4 + threadIdx.x / wave;
+    const int lane = threadIdx.x % wave;
+    const int item = blockIdx.y;
+    if (row >= matrix.rows) return;
+    const int expert = Routed ? ids[item] : 0;
+    const float *x = input + ((size_t)item / input_stride) * matrix.cols;
+    const uint8_t *w = matrix.data + (((size_t)expert) * matrix.rows + row) * matrix.stride;
+    float a = 0, b = 0;
+    for (int i = lane; i < matrix.cols; i += 2 * wave) {
+        a = fmaf(x[i], decode(T, w, i), a);
+        if (i + wave < matrix.cols) b = fmaf(x[i + wave], decode(T, w, i + wave), b);
+    }
+    float sum = wave_sum(a + b);
+    if (!lane) output[((size_t)item) * matrix.rows + row] = sum * (matrix.scales ? matrix.scales[expert] : 1.f);
+}
+
+// One tile shares decoded weights across 16 input rows. In expert mode each
+// tile consumes a list of routed token/slot pairs for a single expert.
+__device__ __forceinline__ void matmul_impl(int T, bool Routed, Matrix matrix, const float *input, float *output, int batch,
+                             const int *counts, const int *pairs, int input_stride) {
+    enum { tile = 16, depth = 32 };
+    const int expert = Routed ? blockIdx.z : 0;
+    const int population = Routed ? counts[expert] : batch;
+    const int n0 = blockIdx.y * tile;
+    if (n0 >= population) return;
+    const int m0 = blockIdx.x * tile;
+    const int lane = threadIdx.x;
+    const int col = lane % tile;
+    const int line = lane / tile;
+    __shared__ float w[tile][depth + 1], x[tile][depth + 1];
+    __shared__ int items[tile];
+    if (lane < tile) {
+        const int n = n0 + lane;
+        items[lane] = n >= population ? -1 : Routed ? pairs[expert * batch + n] : n;
+    }
+    __syncthreads();
+    float acc[2] = {0};
+    for (int start = 0; start < matrix.cols; start += depth) {
+        for (int i = lane; i < tile * depth; i += blockDim.x) {
+            int m = m0 + i / depth;
+            int k = start + i % depth;
+            int item = items[i / depth];
+            const uint8_t *row = matrix.data + (((size_t)expert) * matrix.rows + m) * matrix.stride;
+            w[i / depth][i % depth] = m < matrix.rows && k < matrix.cols ? decode(T, row, k) : 0;
+            x[i / depth][i % depth] = item >= 0 && k < matrix.cols ?
+                input[((size_t)item / input_stride) * matrix.cols + k] : 0;
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int k = 0; k < depth; ++k) {
+            acc[0] = fmaf(w[col][k], x[line][k], acc[0]);
+            acc[1] = fmaf(w[col][k], x[line + 8][k], acc[1]);
+        }
+        __syncthreads();
+    }
+    if (m0 + col < matrix.rows) {
+        const float scale = matrix.scales ? matrix.scales[expert] : 1.f;
+        for (int j = 0; j < 2; ++j) {
+            int item = items[line + j * 8];
+            if (item >= 0) output[((size_t)item) * matrix.rows + m0 + col] = acc[j] * scale;
+        }
+    }
+}
+
+extern "C" __global__ void embedding(const uint8_t *rows, float *out, int stride) {
+    int token = blockIdx.y;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col < width) out[token * width + col] = decode(23, rows + ((size_t)token) * stride, col);
+}
+
+// Norms cover a single token, head, or relative head, according to dim.
+// An L2 limit takes its optional learned elementwise scale before reduction.
+extern "C" __global__ void norm(float *out, const float *x, const float *weight, int dim, int groups,
+                     float epsilon, float clip, int position) {
+    const int group = blockIdx.x;
+    const int j = threadIdx.x;
+    const int h = group % groups;
+    const float *in = x + group * dim;
+    float sum = 0;
+    for (int i = j; i < dim; i += blockDim.x) {
+        float v = in[i];
+        if (clip && weight) v *= weight[h * dim + i];
+        sum = fmaf(v, v, sum);
+    }
+    sum = wave_sum(sum);
+    __shared__ float sums[4];
+    if (j % wave == 0) sums[j / wave] = sum;
+    __syncthreads();
+    sum = sums[0];
+    if (blockDim.x == 128) sum += sums[1] + sums[2] + sums[3];
+    float factor = clip ? clip / fmaxf(sqrtf(sum), clip) : rsqrtf(sum / dim + epsilon);
+    if (position >= 0) factor *= 1.f + 0.1f * logf(fmaxf(1.f, (position + group / groups + 1) / 8192.f));
+    for (int i = j; i < dim; i += blockDim.x)
+        out[group * dim + i] = in[i] * factor * (weight ? weight[h * dim + i] : 1.f);
+}
+
+// Inputs have already been normalized independently. Each block handles one
+// token and one learned query over the current state and previous blocks.
+extern "C" __global__ void mix(float *out, States states, const float *queries, int count, int batch) {
+    int token = blockIdx.x;
+    int query = blockIdx.y;
+    int lane = threadIdx.x;
+    __shared__ float scores[8];
+    float score = 0;
+    if (((int)threadIdx.y) < states.size) {
+        const float *s = states.pointers[threadIdx.y] + token * width;
+        for (int i = lane; i < width; i += wave) score = fmaf(s[i], queries[query * width + i], score);
+        score = wave_sum(score);
+        if (!lane) scores[threadIdx.y] = score * (1.f / 48.f);
+    }
+    __syncthreads();
+    float max_score = -INFINITY;
+    for (int i = 0; i < states.size; ++i) max_score = fmaxf(max_score, scores[i]);
+    float factors[8], total = 0;
+    for (int i = 0; i < states.size; ++i) {
+        factors[i] = expf(scores[i] - max_score);
+        total += factors[i];
+    }
+    int stride = blockDim.x * blockDim.y;
+    for (int i = threadIdx.y * wave + lane; i < width; i += stride) {
+        float value = 0;
+        for (int j = 0; j < states.size; ++j)
+            value = fmaf(states.pointers[j][token * width + i], factors[j] / total, value);
+        out[(query * batch + token) * width + i] = value;
+    }
+}
+
+extern "C" __global__ void control_input(float *out, const float *activation, const float *message, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n * width) return;
+    const int token = i / width, col = i % width;
+    out[token * 2 * width + col] = activation[i];
+    out[token * 2 * width + width + col] = message[i];
+}
+
+extern "C" __global__ void control_output(float *out, const float *message, const float *gain, const float *forget, int elements) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < elements) out[i] = (1.f - tanhf(forget[i])) * out[i] + tanhf(gain[i]) * message[i];
+}
+
+extern "C" __global__ void convolve(float *out, const float *in, const float *coeff, const float *dynamic,
+                         const float *history, int dim, int n) {
+    int c = blockDim.x * blockIdx.x + threadIdx.x;
+    int t = blockIdx.y;
+    if (c >= dim) return;
+    float sum = 0;
+    for (int tap = 0; tap < 4; ++tap) {
+        int from = t + tap - 3;
+        float x = from < 0 ? history[(from + 3) * dim + c] : in[from * dim + c];
+        sum = fmaf(x, coeff[c * 4 + tap], sum);
+    }
+    if (dynamic) {
+        for (int lag = 0; lag < 4; ++lag) {
+            int from = t - lag;
+            float x = from < 0 ? history[(from + 3) * dim + c] : in[from * dim + c];
+            sum = fmaf(x, dynamic[(t * kv_heads + c / head_dim) * 4 + lag], sum);
+        }
+    }
+    out[t * dim + c] = (sum + in[t * dim + c]) * (dynamic ? 1.f / 3.f : 0.4472135954999579f);
+}
+
+extern "C" __global__ void save_history(float *history, const float *in, int dim, int n) {
+    int c = blockDim.x * blockIdx.x + threadIdx.x;
+    if (c >= dim) return;
+    float previous[3] = {history[c], history[dim + c], history[2 * dim + c]};
+    for (int i = 0; i < 3; ++i) {
+        int from = n + i - 3;
+        history[i * dim + c] = from < 0 ? previous[from + 3] : in[from * dim + c];
+    }
+}
+
+extern "C" __global__ void add(float *out, const float *a, const float *b, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = a[i] + b[i];
+}
+
+__device__ inline float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+
+extern "C" __global__ void gate_attention(float *out, const float *gate, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] *= sigmoid(gate[i]);
+}
+
+extern "C" __global__ void route(const float *logits, const float *bias, int *ids, float *weights,
+                      int *counts, int *pairs, int n) {
+    int token = blockIdx.x;
+    int expert = threadIdx.x;
+    __shared__ float candidates[experts];
+    __shared__ int indices[experts];
+    __shared__ float chosen[selected];
+    float p = sigmoid(logits[token * experts + expert]);
+    candidates[expert] = p + (bias ? bias[expert] : 0.f);
+    indices[expert] = expert;
+    __syncthreads();
+    for (int rank = 0; rank < selected; ++rank) {
+        // The sort order is stable on ties. Routing probabilities remain unbiased.
+        if (expert == 0) {
+            int best = 0;
+            for (int i = 1; i < experts; ++i)
+                if (candidates[i] > candidates[best]) best = i;
+            indices[rank] = best;
+            candidates[best] = -INFINITY;
+        }
+        __syncthreads();
+        if (expert == indices[rank]) chosen[rank] = p;
+        __syncthreads();
+    }
+    if (expert < selected) {
+        int slot = token * selected + expert;
+        int id = indices[expert];
+        ids[slot] = id;
+        float total = 1e-20f;
+        for (int i = 0; i < selected; ++i) total += chosen[i];
+        weights[slot] = 8.f * chosen[expert] / total;
+        if (n > 1) pairs[id * n + atomicAdd(counts + id, 1)] = slot;
+    }
+}
+
+extern "C" __global__ void situ(float *out, const float *gate_up, int elements) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= elements) return;
+    int offset = i / inner * inner + i;
+    float gate = gate_up[offset], up = gate_up[offset + inner];
+    out[i] = (4.f * tanhf(gate * 0.25f) * sigmoid(gate)) * (25.f * tanhf(up * 0.04f));
+}
+
+extern "C" __global__ void combine(float *out, const float *expert_output, const float *weights, int elements) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= elements) return;
+    int start = i / width * selected;
+    int col = i % width;
+    float sum = 0;
+    for (int j = 0; j < selected; ++j)
+        sum += expert_output[(start + j) * width + col] * weights[start + j];
+    out[i] = sum;
+}
+
+
+#define MATRIX_KERNELS(T) \
+extern "C" __global__ void vector_##T(Matrix m, const float *x, float *y, const int *ids, int stride) { \
+    matvec_impl(T, false, m, x, y, ids, stride); \
+} \
+extern "C" __global__ void expert_vector_##T(Matrix m, const float *x, float *y, const int *ids, int stride) { \
+    matvec_impl(T, true, m, x, y, ids, stride); \
+} \
+extern "C" __global__ void tiled_##T(Matrix m, const float *x, float *y, int n, const int *counts, const int *pairs, int stride) { \
+    matmul_impl(T, false, m, x, y, n, counts, pairs, stride); \
+} \
+extern "C" __global__ void expert_tiled_##T(Matrix m, const float *x, float *y, int n, const int *counts, const int *pairs, int stride) { \
+    matmul_impl(T, true, m, x, y, n, counts, pairs, stride); \
+}
+
+MATRIX_KERNELS(0)
+MATRIX_KERNELS(8)
+MATRIX_KERNELS(12)
+MATRIX_KERNELS(13)
+MATRIX_KERNELS(14)
+MATRIX_KERNELS(16)
+MATRIX_KERNELS(17)
+MATRIX_KERNELS(18)
+MATRIX_KERNELS(19)
+MATRIX_KERNELS(22)
+MATRIX_KERNELS(23)
+MATRIX_KERNELS(30)
+MATRIX_KERNELS(39)
+MATRIX_KERNELS(40)
+MATRIX_KERNELS(42)
+
+__device__ static float *cache_row(Cache cache, int position, int head) {
+    int item = position % cache.capacity;
+    float *base = item < cache.resident ? cache.device : cache.tail;
+    int row = item < cache.resident ? item : item - cache.resident;
+    return base + (size_t)row * 2 * kv_width + head * 2 * head_dim;
+}
+
+extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, int start) {
+    int token = blockIdx.y;
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c < kv_width) {
+        float *p = cache_row(cache, start + token, c / head_dim) + c % head_dim;
+        p[0] = k[token * kv_width + c];
+        p[head_dim] = v[token * kv_width + c];
+    }
+}
+
+extern "C" __global__ void relative_scores(float *out, const float *r, const float *table) {
+    int distance = blockIdx.x * blockDim.x + threadIdx.x;
+    int head = blockIdx.y + blockIdx.z * heads;
+    float score = 0;
+    if (distance < extent) {
+        for (int i = 0; i < relative; ++i)
+            score = fmaf(r[head * relative + i], table[distance * relative + i], score);
+        out[head * extent + distance] = score;
+    }
+}
+
+
+// Split-K Flash Attention. The online softmax includes the sink as one
+// extra entry whose value is zero. Merge normalizers before dividing.
+extern "C" __global__ void attention_parts(float *partial, Cache cache, const float *q, const float *bias,
+                                const float *sinks, int start, int window) {
+    int token = blockIdx.y, head = blockIdx.x, split = blockIdx.z, lane = threadIdx.x;
+    int pos = start + token;
+    int first = (window ? max(0, pos - window + 1) : 0) + split * span;
+    int end = min(pos + 1, first + span);
+    size_t head_row = token * heads + head;
+    float *out = partial + (head_row * gridDim.z + split) * part_size;
+    const float *query = q + head_row * head_dim + lane;
+    float query_values[4];
+    for (int i = 0; i < 4; ++i) query_values[i] = query[i * wave];
+    float numerator[4] = {0};
+    float high = split ? -INFINITY : sinks[head_row];
+    float total = split ? 0.f : 1.f;
+    for (int cursor = first; cursor < end; ++cursor) {
+        const float *kv = cache_row(cache, cursor, head / (heads / kv_heads)) + lane;
+        float dot = 0;
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) dot = fmaf(query_values[i], kv[i * wave], dot);
+        dot = wave_sum(dot) * 0.08838834764831845f;
+        int distance = pos - cursor;
+        if (distance < extent) dot += bias[head_row * extent + distance];
+        const float new_high = fmaxf(high, dot);
+        const float a = expf(high - new_high);
+        const float b = expf(dot - new_high);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) numerator[i] = fmaf(b, kv[head_dim + i * wave], numerator[i] * a);
+        total = fmaf(total, a, b);
+        high = new_high;
+    }
+    for (int i = 0; i < 4; ++i) out[i * wave + lane] = numerator[i];
+    if (!lane) {
+        out[head_dim] = high;
+        out[head_dim + 1] = total;
+    }
+}
+
+extern "C" __global__ void attention_merge(float *output, const float *partial, int splits) {
+    int row = blockIdx.x, col = threadIdx.x;
+    const float *parts = partial + ((size_t)row) * splits * part_size;
+    __shared__ float high;
+    __shared__ float total;
+    if (!col) {
+        high = -INFINITY;
+        total = 0;
+        for (int z = 0; z < splits; ++z) high = fmaxf(high, parts[z * part_size + head_dim]);
+        for (int z = 0; z < splits; ++z) {
+            const float *p = parts + z * part_size;
+            total += expf(p[head_dim] - high) * p[head_dim + 1];
+        }
+    }
+    __syncthreads();
+    float sum = 0;
+    for (int z = 0; z < splits; ++z) {
+        const float *p = parts + z * part_size;
+        sum = fmaf(p[col], expf(p[head_dim] - high), sum);
+    }
+    output[row * head_dim + col] = sum / total;
+}
+
