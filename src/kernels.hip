@@ -173,7 +173,7 @@ __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix
                 const int k = start + i % depth;
                 float decoded[8] = {0};
                 if (row < matrix.rows && k + 7 < matrix.cols)
-                    decode_octet(type, matrix_row(matrix, expert, row, 0), k, decoded);
+                    decode_tiled_octet(type, matrix_row(matrix, expert, row, 0), k, decoded);
                 #pragma unroll
                 for (int j = 0; j < 8; ++j)
                     w[i / depth][i % depth + j] = decoded[j];

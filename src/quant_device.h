@@ -242,3 +242,30 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         for (int j = 0; j < 8; ++j) out[j] = decode(type, row, column + j);
     }
 }
+
+__device__ __forceinline__ void decode_tiled_octet(int type, const uint8_t *row, int column, float *out) {
+    if (type == 143) {
+        const uint8_t *p = row + column / 128 * 28;
+        const int local = column % 128;
+        const float scale = f16(p + 26);
+        const unsigned powers[] = {1, 3, 9, 27, 81};
+        if (local < 120) {
+            const int plane = local < 80 ? local / 16 : (local - 80) / 8;
+            const int offset = local < 80 ? local % 16 : 16;
+            const unsigned power = powers[plane];
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                unsigned code = (p[offset + j] * power) & 255;
+                out[j] = scale * (int(code * 3 >> 8) - 1);
+            }
+        } else {
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                unsigned code = (p[24 + j % 2] * powers[j / 2]) & 255;
+                out[j] = scale * (int(code * 3 >> 8) - 1);
+            }
+        }
+        return;
+    }
+    decode_octet(type, row, column, out);
+}

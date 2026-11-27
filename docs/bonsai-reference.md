@@ -276,3 +276,23 @@ Its four prefill windows, starting at positions 0, 64, 128, and 192,
 measured 31.41, 31.17, 31.18, and 31.11 tokens/s. The eight timed decode
 evaluations after position 256 averaged 15.34 tokens/s, with successive
 four-token windows at 15.39 and 15.29 tokens/s.
+
+## PTQ1_0 tiled unpacking
+
+The tiled matrix kernel now loads the half-precision PTQ1_0 scale once
+per eight weights. The 256-token Q4_0 benchmark above, at batch 64,
+improved from 31.22 to 32.45 prompt tokens/s from empty context.
+The four successive 64-token windows measured 32.65, 32.40, 32.42, and
+32.34 tokens/s. Eight decode evaluations after position 256 averaged
+15.35 tokens/s, with four-token windows of 15.40 and 15.29 tokens/s.
+
+The projection probe matched the earlier numerical errors against
+PrismML-decoded weights. The 83-token Q4_0 run at batch 83 retained
+byte-identical final logits and greedy output.
+
+Two decode experiments were discarded after running the same workload.
+Assigning a whole wave to each PTQ1_0 output row and expanding each
+packed byte across trit planes gave 7.93 decode tokens/s. Applying the
+eight-weight unpacking change to the existing decode kernel gave
+9.82 decode tokens/s. Both used eight decode evaluations after the
+256-token prompt.
