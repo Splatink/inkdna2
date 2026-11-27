@@ -94,3 +94,23 @@ INK_MODEL="$projector" ./tests/verify-quant.sh
 
 This check compares stored weights in their packed basis. Inference
 also needs the matching activation transforms and model graph.
+
+## Signed activation rotation on RDNA 2
+
+The installed checkpoint specifies 1,024-feature normalized Sylvester
+Hadamard blocks with explicit sign vectors for widths 5,120, 6,144, and
+17,408. Forward projection inputs are signed before rotation. The
+embedding lookup applies signs after rotation. For the Gated DeltaNet
+output projection, the 48 value heads are first regrouped from three
+repeats of 16 key groups to 16 groups of three value heads.
+[PrismML graph reference](https://github.com/PrismML-Eng/llama.cpp/blob/43f31f400c66dd44ce52a044119db77c271fed06/src/llama-graph.cpp)
+
+```bash
+./build.sh
+./tests/verify-bonsai-rotation.sh
+```
+
+The probe uses checkpoint signs and compares two activation rows per
+case to direct double-precision Hadamard matrix multiplication. The
+largest absolute error was 1.37e-6 across the three forward widths,
+the inverse embedding transform, and the grouped DeltaNet input.

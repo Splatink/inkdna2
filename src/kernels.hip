@@ -2,6 +2,43 @@
 #include "kernel_types.h"
 #include "quant_device.h"
 
+// One workgroup per 1024-feature block of each token row.
+extern "C" __global__ void bonsai_rotate(float *out, const float *in, const float *signs,
+                                          int columns, bool inverse, int head_width,
+                                          int key_heads, int value_repeats) {
+    __shared__ float values[bonsai_rotation_size];
+    const int lane = threadIdx.x;
+    const int start = blockIdx.x * bonsai_rotation_size;
+    const size_t row = (size_t)blockIdx.y * columns;
+    for (int i = lane; i < bonsai_rotation_size; i += bonsai_rotation_threads) {
+        const int column = start + i;
+        int source = column;
+        if (value_repeats > 1) {
+            // Read tiled [rep][key][feature] as grouped [key][rep][feature].
+            const int head = column / head_width;
+            source = (head % value_repeats * key_heads + head / value_repeats) *
+                head_width + column % head_width;
+        }
+        values[i] = in[row + source] * (inverse ? 1.0f : signs[column]);
+    }
+    __syncthreads();
+
+    for (int span = 1; span < bonsai_rotation_size; span *= 2) {
+        for (int pair = lane; pair < bonsai_rotation_size / 2; pair += bonsai_rotation_threads) {
+            const int a = 2 * pair - (pair & (span - 1));
+            const int b = a + span;
+            const float x = values[a], y = values[b];
+            values[a] = x + y;
+            values[b] = x - y;
+        }
+        __syncthreads();
+    }
+    for (int i = lane; i < bonsai_rotation_size; i += bonsai_rotation_threads) {
+        const int column = start + i;
+        out[row + column] = values[i] * (1.0f / 32.0f) * (inverse ? signs[column] : 1.0f);
+    }
+}
+
 // RDNA data-parallel row shifts reduce the values within each 16-lane row.
 __device__ inline float row_sum(float value) {
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x108, 0xf, 0xf, true));

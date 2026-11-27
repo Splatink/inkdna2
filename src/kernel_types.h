@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+enum { bonsai_rotation_size = 1024, bonsai_rotation_threads = 256 };
+
 enum {
     wave = 32, quant_vector_lanes = 16, width = 2304, experts = 128, selected = 8, inner = 1152,
     heads = 24, kv_heads = 8, head_dim = 128, kv_width = 1024,
