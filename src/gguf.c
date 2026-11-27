@@ -221,3 +221,10 @@ bool gguf_array_bool(GgufArray *a) {
     take_element(a, 7);
     return *take(a->model, &a->cursor, 1) != 0;
 }
+
+float gguf_array_f32(GgufArray *a) {
+    take_element(a, 6);
+    float value;
+    memcpy(&value, take(a->model, &a->cursor, sizeof value), sizeof value);
+    return value;
+}

@@ -406,3 +406,24 @@ and 16 emitted greedy tokens. The MTP run drafted up to three tokens
 per step. It accepted 11 of 12 drafts and emitted exactly the same
 16 token IDs as plain decoding. This is an external reference for
 future InkDNA2 MTP verification.
+
+## Vision input preprocessing
+
+```bash
+./tests/verify-bonsai-image.sh
+```
+
+The C23 input path takes interleaved RGB8 pixels, aligns image dimensions
+to the projector's 32-pixel merge stride, and resizes with antialiased
+bicubic interpolation. It reads the RGB normalization constants from
+the projector GGUF. The test uses Pillow as a resize reference and
+checks four cases, including upsampling to the minimum pixel budget
+and downsampling to the maximum pixel budget. Maximum normalized pixel
+error was 5.94e-8.
+
+The visual position helper follows PrismML's row-major M-RoPE layout.
+For example, a 224 × 224 image supplies 49 visual rows on a 7 × 7 grid
+and advances the next text position by seven. The position test checks
+every row of square and rectangular inputs. End-to-end projector
+embeddings and decoder integration remain pending.
+[PrismML position reference](https://github.com/PrismML-Eng/llama.cpp/blob/43f31f400c66dd44ce52a044119db77c271fed06/tools/mtmd/mtmd.cpp#L2788)

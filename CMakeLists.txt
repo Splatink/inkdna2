@@ -14,6 +14,7 @@ find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
 
 add_executable(inkdna2
     src/bonsai.c
+    src/bonsai_image.c
     src/common.c
     src/engine.c
     src/gguf.c

@@ -36,6 +36,7 @@ Text gguf_text(const Gguf *g, const char *name);
 GgufArray gguf_array(const Gguf *g, const char *name, unsigned type);
 Text gguf_array_text(GgufArray *a);
 uint32_t gguf_array_u32(GgufArray *a);
+float gguf_array_f32(GgufArray *a);
 bool gguf_array_bool(GgufArray *a);
 bool text_equal(Text text, const char *str);
 #endif
