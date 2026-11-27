@@ -807,11 +807,11 @@ extern "C" __global__ void attention_merge_long(float *output, const float *part
 
 #ifdef INK_ROCBLAS
 extern "C" __global__ void weight_rows(float *scores, float *denom, const float *bias,
-                                       const float *sinks, int keys, int queries, int start) {
+                                       const float *sinks, int keys, int queries, int start, int first_kv) {
     enum { group = heads / kv_heads };
     int row = blockIdx.x, lane = threadIdx.x, wave_id = lane / wave;
     int token = row % (group * queries) / group;
-    int head = row / (group * queries) * group + row % group;
+    int head = (first_kv + row / (group * queries)) * group + row % group;
     int query_pos = start + token;
     const float *distance_bias = bias + (token * heads + head) * extent;
     float *s = scores + (size_t)row * keys;

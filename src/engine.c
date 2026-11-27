@@ -17,7 +17,7 @@ enum {
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
 };
 enum {
-    profile_marks = 400, attention_batch = 32, dense_unpack_limit = 3072 * 2304,
+    profile_marks = 400, attention_batch = 32, blas_attention_batch = 128, dense_unpack_limit = 3072 * 2304,
     blas_expert_group = 4, blas_expert_tile = 256, blas_expert_min_batch = 512
 };
 typedef struct {
@@ -776,25 +776,33 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
     const float scale = 0.08838834764831845f, zero = 0.f, one = 1.f;
     void *pack[] = {&e->blas_query, &q, &count};
     launch(e, e->blas_pack, "pack queries", heads, count, 1, head_dim, 1, pack);
-    for (int i = 0, offset = 0; i < 2; ++i) {
-        int size = sizes[i];
-        if (!size) continue;
-        BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-             size, slots, head_dim, &scale, blocks[i], 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
-             e->blas_query, head_dim, slots * head_dim, &zero, e->partials + offset, keys,
-             (rocblas_stride)keys * slots, kv_heads));
-        offset += size;
-    }
-    void *weight[] = {&e->partials, &e->blas_denominator, &e->bias, &sink, &keys, &count, &start};
-    launch(e, e->blas_weight, "weight attention", count * heads, 1, 1, 256, 1, weight);
-    for (int i = 0, offset = 0; i < 2; ++i) {
-        int size = sizes[i];
-        if (!size) continue;
-        BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none, rocblas_operation_none,
-             head_dim, slots, size, &one, blocks[i] + head_dim, 2 * head_dim,
-             (rocblas_stride)pitches[i] * 2 * head_dim, e->partials + offset, keys,
-             (rocblas_stride)keys * slots, i ? &one : &zero, e->blas_result, head_dim, head_dim * slots, kv_heads));
-        offset += size;
+    // Partition heads to keep the score matrix within the native score workspace.
+    int head_batch = kv_heads * attention_batch / count;
+    for (int first = 0; first < kv_heads; first += head_batch) {
+        int group = min_i(head_batch, kv_heads - first);
+        float *query = e->blas_query + first * slots * head_dim;
+        float *result = e->blas_result + first * slots * head_dim;
+        float *denominator = e->blas_denominator + first * slots;
+        for (int i = 0, offset = 0; i < 2; ++i) {
+            int size = sizes[i];
+            if (!size) continue;
+            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
+                 size, slots, head_dim, &scale, blocks[i] + (size_t)first * pitches[i] * 2 * head_dim, 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
+                 query, head_dim, slots * head_dim, &zero, e->partials + offset, keys,
+                 (rocblas_stride)keys * slots, group));
+            offset += size;
+        }
+        void *weight[] = {&e->partials, &denominator, &e->bias, &sink, &keys, &count, &start, &first};
+        launch(e, e->blas_weight, "weight attention", slots * group, 1, 1, 256, 1, weight);
+        for (int i = 0, offset = 0; i < 2; ++i) {
+            int size = sizes[i];
+            if (!size) continue;
+            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none, rocblas_operation_none,
+                 head_dim, slots, size, &one, blocks[i] + (size_t)first * pitches[i] * 2 * head_dim + head_dim, 2 * head_dim,
+                 (rocblas_stride)pitches[i] * 2 * head_dim, e->partials + offset, keys,
+                 (rocblas_stride)keys * slots, i ? &one : &zero, result, head_dim, head_dim * slots, group));
+            offset += size;
+        }
     }
     void *unpack[] = {&out, &e->blas_result, &e->blas_denominator, &count};
     launch(e, e->blas_unpack, "unpack attention", heads, count, 1, head_dim, 1, unpack);
@@ -847,8 +855,15 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     int window = l->sliding ? extent : 0;
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
-    for (int offset = 0; offset < e->n; offset += attention_batch) {
-        int count = min_i(attention_batch, e->n - offset);
+    for (int offset = 0, count; offset < e->n; offset += count) {
+        count = min_i(attention_batch, e->n - offset);
+#ifdef INK_ROCBLAS
+        int wide = min_i(blas_attention_batch, e->n - offset);
+        int wide_limit = e->next_pos + offset + wide;
+        if (e->blas && !window && wide >= 16 && wide_limit >= 8192 &&
+            (wide_limit <= attention_cache.resident || (e->kv_stage && attention_cache.tail == e->kv_stage)))
+            count = wide;
+#endif
         if (l->sliding && k) {
             const float *k_slice = k + offset * kv_width;
             const float *v_slice = v + offset * kv_width;
@@ -1004,16 +1019,16 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         BLAS(rocblas_create_handle(&e->blas));
         BLAS(rocblas_set_stream(e->blas, e->stream));
         BLAS(rocblas_set_atomics_mode(e->blas, rocblas_atomics_not_allowed));
-        size_t values = attention_batch * heads * head_dim;
+        size_t values = blas_attention_batch * heads * head_dim;
         bool expert_blas = batch >= blas_expert_min_batch;
         size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
-        e->dequant = GPU(float, unpack_values + 2 * values + attention_batch * heads + 2 * expert_values);
+        e->dequant = GPU(float, unpack_values + 2 * values + blas_attention_batch * heads + 2 * expert_values);
         e->blas_query = e->dequant + unpack_values;
         e->blas_result = e->blas_query + values;
         e->blas_denominator = e->blas_result + values;
         if (expert_blas) {
-            e->blas_inputs = e->blas_denominator + attention_batch * heads;
+            e->blas_inputs = e->blas_denominator + blas_attention_batch * heads;
             e->blas_outputs = e->blas_inputs + expert_values;
             HIP(hipHostMalloc((void **)&e->blas_counts, 2 * experts * sizeof(int), hipHostMallocDefault));
             e->blas_order = e->blas_counts + experts;
@@ -1030,7 +1045,11 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
     e->partials = GPU(float, (size_t)min_i(batch, attention_batch) * heads * GRID(context, span) * part_size);
-    e->bias = GPU(float, (size_t)min_i(batch, attention_batch) * heads * extent);
+    int bias_batch = attention_batch;
+#ifdef INK_ROCBLAS
+    if (e->blas) bias_batch = blas_attention_batch;
+#endif
+    e->bias = GPU(float, (size_t)min_i(batch, bias_batch) * heads * extent);
     size_t embedding_bytes = batch * e->embeddings->row_bytes;
     e->embedding_stage = GPU(uint8_t, embedding_bytes);
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
