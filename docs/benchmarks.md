@@ -25,6 +25,7 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, FP32 BLAS prefill with grouped experts | 65,536 | 2,048 / 64 | 2,048 | 388.86 | 27.67 |
 | InkDNA2, FP32 BLAS and bounded sliding ring | 65,536 | 4,096 / 64 | 4,096 | 446.19 | 27.50 |
 | InkDNA2, FP32 BLAS and adaptive KV across a full run | 65,536 | 65,408 / 128 | 4,096 | 274.24 | 20.65 |
+| InkDNA2, FP32 BLAS with 128-query slices | 65,536 | 65,408 / 128 | 4,096 | 286.24 | 21.22 |
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
@@ -39,6 +40,8 @@ The adaptive run used the same text and step counts. Prefill windows went from 1
 The dense rocBLAS run on the same full input measured 221.04 tokens/s in its first window and 111.21 in its last. Decode placement took 2.413 seconds. Decode windows ranged from 17.17 to 19.77 tokens/s. See [rdna2-64k-dense-blas.txt](results/rdna2-64k-dense-blas.txt).
 
 The 4,096-token-batch run with FP32 BLAS for dense projections, experts, and full attention used the same full input. Its first prefill window reached 447.50 tokens/s, and its last reached 196.08 tokens/s. Decode setup took 2.347 seconds. Its 32-token decode windows ranged from 19.39 to 21.16 tokens/s. See [rdna2-64k-fast.txt](results/rdna2-64k-fast.txt).
+
+With 128-query slices, the same full prompt reached 452.07 tokens/s in the first window and 209.24 in the last. The decode windows ranged from 21.19 to 21.24 tokens/s, with 2.380 seconds of setup before generation. See [rdna2-64k-wide.txt](results/rdna2-64k-wide.txt).
 
 An isolated full-attention probe using synthetic FP32 inputs measured 1.414 ms per layer for one query at 65,536 positions with grouped decode and 1.441 ms with separate query heads. With 32 queries, the prefill tile took 16.964 ms per layer against 23.709 ms for separate query heads. An independent FP32 BLAS probe took 12.314 ms against 16.913 ms for the native tile at the same dimensions, with maximum absolute output difference 1.26e-8. A follow-up probe kept the score workspace fixed by splitting the KV heads into groups. With 32, 64, and 128 queries, it measured 12.311, 22.587, and 44.560 ms per layer respectively. The production path in the recorded full run used 32 queries per slice.
 

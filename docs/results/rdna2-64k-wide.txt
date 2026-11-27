@@ -1,0 +1,35 @@
+Engine commit 18bcd1a (FP32, 128-query attention)
+Radeon RX 6750 XT, 12 GiB, PCIe 3.0 x16, i7-10700
+./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 --prompt-tokens 65408 --batch 4096 --report-every 4096 -n 128
+
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 8469 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 436 MiB
+FP32 full-attention cache per visit 9691 device tokens, 55845 mapped host tokens
+prefill-window [0,4096) 4096 tokens 9.061 s 452.07 tokens/s
+prefill-window [4096,8192) 4096 tokens 10.090 s 405.93 tokens/s
+prefill-window [8192,12288) 4096 tokens 10.243 s 399.87 tokens/s
+prefill-window [12288,16384) 4096 tokens 10.585 s 386.95 tokens/s
+prefill-window [16384,20480) 4096 tokens 11.906 s 344.02 tokens/s
+prefill-window [20480,24576) 4096 tokens 12.139 s 337.42 tokens/s
+prefill-window [24576,28672) 4096 tokens 12.839 s 319.03 tokens/s
+prefill-window [28672,32768) 4096 tokens 13.402 s 305.63 tokens/s
+prefill-window [32768,36864) 4096 tokens 14.294 s 286.55 tokens/s
+prefill-window [36864,40960) 4096 tokens 14.995 s 273.16 tokens/s
+prefill-window [40960,45056) 4096 tokens 19.228 s 213.02 tokens/s
+prefill-window [45056,49152) 4096 tokens 16.495 s 248.32 tokens/s
+prefill-window [49152,53248) 4096 tokens 17.378 s 235.70 tokens/s
+prefill-window [53248,57344) 4096 tokens 18.079 s 226.56 tokens/s
+prefill-window [57344,61440) 4096 tokens 18.806 s 217.80 tokens/s
+prefill-window [61440,65408) 3968 tokens 18.964 s 209.24 tokens/s
+prefill [0,65408) 65408 tokens 228.506 s 286.24 tokens/s
+Expert staging 87 MiB
+Weights 7149 MiB VRAM, 1320 MiB mapped host
+FP32 cache moved to VRAM for decode
+Decode placement setup 2.380 s
+decode-window [65408,65440) 32 tokens 1.507 s 21.23 tokens/s
+decode-window [65440,65472) 32 tokens 1.507 s 21.24 tokens/s
+decode-window [65472,65504) 32 tokens 1.509 s 21.21 tokens/s
+decode-window [65504,65536) 32 tokens 1.510 s 21.19 tokens/s
+decode [65408,65536) 128 tokens 6.033 s 21.22 tokens/s
