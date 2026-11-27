@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling-2-Mini-UD-Q2_K_XL on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
 
-**Performance status.** The fastest measured 65,536-token run averaged 286.24 prompt tokens/s and 21.22 generated tokens/s near the limit. Its first prefill window reached 452.07 tokens/s and its last reached 209.24. The sustained targets of 500 and 25 tokens/s remain unmet. See [benchmark results and methodology](docs/benchmarks.md).
+**Performance status.** The latest measured 65,536-token run averaged 291.73 prompt tokens/s and 16.92 generated tokens/s near the limit. Its first prefill window reached 526.19 tokens/s and its last reached 202.26. The sustained targets of 500 and 25 tokens/s remain unmet. See [benchmark results and methodology](docs/benchmarks.md) and the [session handoff](HANDOFF.md).
 
 ## Run
 

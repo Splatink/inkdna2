@@ -1,5 +1,7 @@
 # InkDNA2
 
+Start a fresh session with [HANDOFF.md](HANDOFF.md) for the current baseline, hardware constraints, and experiments to resume.
+
 Build with CMake and Ninja via `./build.sh`. `./run.sh` starts an existing build and the CLI discovers models under the current user’s `~/.models`.
 The target is the installed Inkling-2-Mini-UD-Q2_K_XL GGUF and Radeon RX 6750 XT (Navi 22, gfx1030 target).
 
