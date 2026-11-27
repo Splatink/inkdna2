@@ -1,0 +1,32 @@
+# Benchmarks
+
+Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10700. The GPU uses a wave32 `gfx1030` HIP code object. The tests use the local Inkling-2-Mini-UD-Q2_K_XL GGUF.
+
+| Run | Context capacity | Prompt / decode tokens | Microbatch | Prefill tokens/s | Decode tokens/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original InkDNA, q8_0 KV | 65,536 | Original repeated fox prompt / 64 | 2,048 | 588.9 | 30.5 |
+| InkDNA2, initial batch kernels | 65,536 | 512 / 16 | 128 | 60.46 | 14.47 |
+| InkDNA2, grouped octet decode, HIP events enabled | 4,096 | 256 / 8 | 128 | 100.86 | 15.63 |
+| InkDNA2, grouped octet decode | 65,536 | 1,432 / 64 | 256 | 143.20 | 16.01 |
+| InkDNA2, scratch reuse and graph replay | 65,536 | 1,024 / 64 | 1,024 | 183.70 | 16.57 |
+| InkDNA2, scratch reuse, graph replay disabled | 65,536 | 2,048 / 16 | 1,024 | 178.00 | 16.35 |
+
+The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. The requested 500 and 25 tokens/s targets remain unmet by InkDNA2.
+
+## Measurement method
+
+Bench mode repeats or truncates an input token stream to the requested prompt length. It times prompt processing from the first submitted batch through the last prompt logits when generation is requested. Decode counts completed model steps, including logits transfer and sampling overhead. Bench mode continues through end-of-generation tokens to measure the requested number of steps. Model load and tokenizer startup are outside both intervals. `--report-every` sets prefill windows, and `--decode-report-every` sets decode windows.
+
+```sh
+./run.sh bench --prompt-tokens 1024 --batch 1024 -n 64
+./run.sh bench --file /usr/share/common-licenses/GPL-3 \
+  --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
+```
+
+Use a clean GPU when measuring. `INK_PROFILE=1` adds GPU timing events and disables replay for attribution. Use ordinary bench mode for throughput numbers. `INK_GRAPH=0` disables replay for an A/B comparison.
+
+## Quality checks
+
+A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
+
+These are narrow numerical checks. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.

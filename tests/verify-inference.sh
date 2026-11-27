@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+prompt='The quick brown fox jumps over the lazy dog. Καλημέρα — café 日本語 🚀'
+expected='371 157021 161319 220 32329 160581 82 150053 149876 161703 153350 13 163631 71848 70700 69246 150220 162389 220 90626 22912 220 108185'
+[[ "$(./run.sh tokenize --raw -p "$prompt")" == "$expected" ]]
+for batch in 1 32; do
+    ./run.sh --raw -p "$prompt" -n 0 --context 4096 --batch "$batch" --dump-logits "$tmp/$batch"
+done
+INK_GRAPH=0 ./run.sh --raw -p "$prompt" -n 0 --context 4096 --batch 1 --dump-logits "$tmp/no-graph"
+cmp -- "$tmp/1" "$tmp/no-graph"
+python3 - "$tmp" <<'PY'
+from array import array
+from pathlib import Path
+import math
+import sys
+
+directory = Path(sys.argv[1])
+x, y = [array('f', (directory / str(b)).read_bytes()) for b in (1, 32)]
+assert len(x) == len(y) == 200058
+assert all(math.isfinite(v) for a in (x, y) for v in a)
+diff = max(abs(a - b) for a, b in zip(x, y))
+assert diff < 0.001, f"Batch logits diverge: max difference {diff:g}"
+best = [max(range(len(a)), key=a.__getitem__) for a in (x, y)]
+assert best == [68014, 68014], f"Unexpected greedy tokens: {best}"
+print(f"Tokenizer, graph replay and batch consistency passed. Maximum logit difference: {diff:g}")
+PY
