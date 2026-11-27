@@ -504,6 +504,7 @@ extern "C" __global__ void expert_tiled_##T(Matrix m, const float *x, float *y, 
 }
 
 MATRIX_KERNELS(0)
+MATRIX_KERNELS(1)
 MATRIX_KERNELS(2)
 MATRIX_KERNELS(8)
 MATRIX_KERNELS(12)
@@ -1189,4 +1190,69 @@ extern "C" __global__ void bonsai_vision_patch(float *out, const float *rgb, int
     const float top = a + fx * (b - a), bottom = c + fx * (d - c);
     out[(size_t)row * bonsai_vision_width + feature] =
         ((sum0 + sum1) + bias[feature]) + (top + fy * (bottom - top));
+}
+
+extern "C" __global__ void bonsai_vision_norm(float *out, const float *x, const float *w,
+                                               const float *b, int cols, float eps) {
+    size_t start = (size_t)blockIdx.x * cols;
+    float sum = 0, squares = 0;
+    for (int i = threadIdx.x; i < cols; i += blockDim.x) sum += x[start + i];
+    __shared__ float partials[8];
+    const float mean = bonsai_sum(sum, partials) / cols;
+    for (int i = threadIdx.x; i < cols; i += blockDim.x) {
+        float v = x[start + i] - mean;
+        squares = fmaf(v, v, squares);
+    }
+    const float inv = rsqrtf(bonsai_sum(squares, partials) / cols + eps);
+    for (int i = threadIdx.x; i < cols; i += blockDim.x)
+        out[start + i] = (x[start + i] - mean) * inv * w[i] + b[i];
+}
+
+extern "C" __global__ void bonsai_vision_bias(float *x, const float *bias, const float *skip,
+                                               int cols, int count, bool gelu) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    float v = x[i] + bias[i % cols];
+    if (gelu) v *= 0.5f * (1.f + tanhf(0.7978845608f * v * (1.f + 0.044715f * v * v)));
+    if (skip) v += skip[i];
+    x[i] = v;
+}
+
+extern "C" __global__ void bonsai_vision_rope(float *qkv, int patches_x) {
+    int patch = blockIdx.y, sub = patch % 4, merged = patch / 4;
+    int x = 2 * (merged % (patches_x / 2)) + sub % 2;
+    int y = 2 * (merged / (patches_x / 2)) + sub / 2;
+    float *head = qkv + (size_t)patch * 3 * bonsai_vision_width + blockIdx.x * bonsai_vision_head;
+    int i = threadIdx.x;
+    int axis = i < bonsai_vision_head / 4 ? y : x;
+    float angle = axis * powf(10000.f, -2.f * (i % (bonsai_vision_head / 4)) / (bonsai_vision_head / 2));
+    float sine, cosine;
+    sincosf(angle, &sine, &cosine);
+    float a = head[i], b = head[i + bonsai_vision_head / 2];
+    head[i] = a * cosine - b * sine;
+    head[i + bonsai_vision_head / 2] = b * cosine + a * sine;
+}
+
+extern "C" __global__ void bonsai_vision_attention(float *out, const float *qkv, int count) {
+    int h = blockIdx.x, row = blockIdx.y, lane = threadIdx.x;
+    const int channels = bonsai_vision_head;
+    const float *q = qkv + (size_t)row * 3 * bonsai_vision_width + h * channels;
+    float query[3] = {}, output[3] = {};
+    for (int d = lane; d < channels; d += wave) query[d / wave] = q[d];
+    float maximum = -INFINITY, denom = 0;
+    for (int token = 0; token < count; ++token) {
+        const float *key = qkv + (size_t)token * 3 * bonsai_vision_width + bonsai_vision_width + h * channels;
+        const float *value = key + bonsai_vision_width;
+        float score = 0;
+        for (int d = lane; d < channels; d += wave) score = fmaf(query[d / wave], key[d], score);
+        score = wave_sum(score) * rsqrtf((float)channels);
+        const float next = fmaxf(maximum, score);
+        const float prev_scale = expf(maximum - next), weight = expf(score - next);
+        denom = denom * prev_scale + weight;
+        for (int d = lane; d < channels; d += wave)
+            output[d / wave] = fmaf(weight, value[d], prev_scale * output[d / wave]);
+        maximum = next;
+    }
+    for (int d = lane; d < channels; d += wave)
+        out[(size_t)row * bonsai_vision_width + h * channels + d] = output[d / wave] / denom;
 }

@@ -469,3 +469,25 @@ The reference dump has a two-int32 header holding 24 rows and 5,120
 features. Its FP32 payload contains 122,880 finite values with an RMS
 of 0.937251. InkDNA2's vision transformer and merger still need to
 produce the matching embedding rows.
+
+## Vision transformer and merger
+
+The HIP vision path runs all 27 encoder blocks, including spatial
+rotary positions, bidirectional attention, and the 2 × 2 patch merger.
+It returns decoder-width embeddings in GPU memory.
+
+```bash
+./build.sh
+cc -O2 -std=c23 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_vision.c src/bonsai_vision.c src/bonsai_image.c \
+    src/gguf.c src/common.c -lamdhip64 -lm -o "$out/verify-bonsai-vision"
+"$out/verify-bonsai-vision" "$projector" build/kernels.co > "$out/native.bin"
+```
+
+On the 192 × 128 fixture above, the GPU path and PrismML CPU output
+both had 24 rows of 5,120 finite values. The cosine similarity was
+0.998457, RMS difference 0.05205, and maximum absolute difference
+12.0026. The largest error was at row 2, feature 3994, where the
+reference value was −49.5136. Decoder integration and a matched GPU
+reference comparison are pending. The standalone GPU probe overlapped
+the benchmark window after position 20,480 for about 0.33 s of wall time.
