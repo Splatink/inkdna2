@@ -927,7 +927,8 @@ __device__ static float bonsai_sum(float x, float *partials) {
     return total;
 }
 
-extern "C" __global__ void bonsai_conv_step(float *x, float *history, const float *w, int count) {
+extern "C" __global__ void bonsai_conv_step(float *x, float *history, const float *w, int count,
+                                         float *saved, int keep) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= bonsai_qkv) return;
     float prior[bonsai_conv - 1];
@@ -941,13 +942,16 @@ extern "C" __global__ void bonsai_conv_step(float *x, float *history, const floa
             prior[j] = j == bonsai_conv - 2 ? current : prior[j + 1];
         }
         row[i] = sum * sigmoid(sum);
+        if (token + 1 == keep)
+            for (int j = 0; j < bonsai_conv - 1; ++j) saved[j * bonsai_qkv + i] = prior[j];
     }
     for (int j = 0; j < bonsai_conv - 1; ++j) history[j * bonsai_qkv + i] = prior[j];
 }
 
 extern "C" __global__ void bonsai_delta(float *out, const float *x, const float *z,
                                          const float *alpha, const float *beta, const float *a,
-                                         const float *dt, const float *weight, float *state, float eps, int count) {
+                                         const float *dt, const float *weight, float *state, float eps, int count,
+                                         float *saved, int keep) {
     const int h = blockIdx.x, i = threadIdx.x;
     const int group = h % bonsai_key_groups;
     const int keys = bonsai_key_groups * bonsai_state;
@@ -973,6 +977,10 @@ extern "C" __global__ void bonsai_delta(float *out, const float *x, const float 
             float next = fmaf(k[j], correction, decay * s[j * bonsai_state]);
             s[j * bonsai_state] = next;
             result = fmaf(next, q[j], result);
+        }
+        if (token + 1 == keep) {
+            float *snapshot = saved + h * bonsai_state * bonsai_state + i;
+            for (int j = 0; j < bonsai_state; ++j) snapshot[j * bonsai_state] = s[j * bonsai_state];
         }
         result *= rsqrtf((float)bonsai_state);
         float rms = rsqrtf(bonsai_sum(result * result, partials) / bonsai_state + eps);

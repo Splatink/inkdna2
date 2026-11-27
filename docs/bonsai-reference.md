@@ -593,3 +593,27 @@ probe confirmed that FP16 and Q4_0 draft cache modes reproduce all
 5,120 normalized features byte for byte after overwriting a rejected
 suffix. The probe ran alongside the original 64K benchmark and took
 under 0.2 s. Reference logit parity remains pending.
+
+## Trunk verification checkpoints for MTP
+
+A candidate submission can now compute one vocabulary logit row per
+candidate token and expose the corresponding GPU hidden rows. The
+caller specifies the prefix to retain if it rejects the suffix.
+Convolution and DeltaNet capture their state at that prefix while
+processing the batch. Rejecting restores the state and both decoder
+cursors. Subsequent writes replace stale attention KV rows.
+
+```bash
+./build.sh
+cc -std=c23 -O2 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_checkpoint.c src/common.c -lamdhip64 -lm \
+    -o "$out/verify-bonsai-checkpoint"
+"$out/verify-bonsai-checkpoint" build/kernels.co
+```
+
+For a two-token synthetic batch, the saved one-token prefix matched
+the single-token kernel path byte for byte across 30,720 convolution
+history values and 786,432 DeltaNet state values. The GPU probe ran
+alongside the original 64K benchmark. The checkpoint covers the
+recurrent kernels. End-to-end candidate acceptance and the numerical
+effects of batching trunk projections still need verification.
