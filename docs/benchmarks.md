@@ -29,6 +29,23 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
+## Matched original engine benchmark
+
+Both engines used the same 65,408 raw token IDs followed by a reported count of 128 generated tokens or decode steps. The original used its launcher’s Q8_0 cache and 2,048-token microbatch. InkDNA2 used FP32 KV and a 4,096-token microbatch. The original server ran with context shifting disabled and marked its capacity stop as `truncated` after reporting all requested tokens. It counts emitted tokens, while InkDNA2 counts submitted decode steps.
+
+| Engine | Average prefill tokens/s | Decode tokens/s near 64K |
+| --- | ---: | ---: |
+| Original InkDNA | 290.81 | 24.93 |
+| InkDNA2, wide FP32 attention | 286.24 | 21.22 |
+
+Reproduce the original run with `./tests/bench-original.py --server-log /tmp/inkdna-original.log`. Use `--original PATH` or `--model PATH` to point to another checkout or model path. [Original server timings](results/rdna2-64k-original.txt)
+
+## FP8 cache experiment
+
+Software E4M3 with per-vector scales cut the eight full-attention caches from 4 GiB to 1.0625 GiB. Sliding KV stayed FP32. At 12,288 prompt tokens and a 2,048-token microbatch, the same experimental binary measured 355.92 prefill and 26.23 decode tokens/s with FP32, versus 354.41 and 25.34 with FP8. After a 65,408-token prompt, FP8 measured 259.93 average prefill and 18.99 decode tokens/s. The full FP8 run used a 2,048-token microbatch. The full FP32 run used 4,096.
+
+At six matched prefix checkpoints from 2,048 to 12,288, FP8 agreed with FP32 on the greedy token. Logit RMSE ranged from 0.307 to 0.483, and the top ten shared nine or ten tokens. The launch presets still use FP32 KV. The source and reproduction steps are on the local `experiment/fp8-kv` branch. [FP8 benchmark log](results/rdna2-64k-fp8-experiment.txt)
+
 ## Full context
 
 The staged run filled all 65,536 positions with 65,408 prompt tokens and 128 decode steps. Prefill went from 190.80 tokens/s in the first 1,024-token window to 75.83 tokens/s in the final 896-token window. Each final 32-token decode window measured 2.92 tokens/s. The four full-cache decode windows repeatedly read roughly 2.45 GiB of mapped KV over PCIe per step. The full run and window data are in [rdna2-64k-staged.txt](results/rdna2-64k-staged.txt).

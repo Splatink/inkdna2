@@ -5,7 +5,7 @@ The target is the installed Inkling-2-Mini-UD-Q2_K_XL GGUF and Radeon RX 6750 XT
 
 Implement the engine and command-line interface in C23. Build GPU kernels with HIP's AMD compiler, using C-style code and limiting compiler-specific syntax to GPU declarations, intrinsics, launches, and the C ABI boundary.
 
-The acceptance targets are at least 65,536 tokens of context and sustained throughput of at least 25 generated tokens/s and 500 prompt tokens/s as the context fills. Provide CLI presets, reproducible benchmarks, user documentation, and Git commits at key checkpoints.
+The acceptance targets are at least 65,536 tokens of context and sustained throughput of at least 25 generated tokens/s and 500 prompt tokens/s as the context fills. Compare throughput against the original InkDNA on matched workloads. Provide CLI presets, reproducible benchmarks, user documentation, and Git commits at key checkpoints.
 
 Keep this an independent engine. The sibling InkDNA project is a reference for file format semantics and benchmark comparisons only. Preserve all model layers, expert selections, convolution history, relative attention, and loop messages. Evaluate numerical changes against reference inference before making quality claims.
 
