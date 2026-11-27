@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum {
-    wave = 32, width = 2304, experts = 128, selected = 8, inner = 1152,
+    wave = 32, quant_vector_lanes = 16, width = 2304, experts = 128, selected = 8, inner = 1152,
     heads = 24, kv_heads = 8, head_dim = 128, kv_width = 1024,
     relative = 16, extent = 1024, span = 128, query_tile = 8, part_size = head_dim + 2
 };

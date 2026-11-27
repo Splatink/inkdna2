@@ -1,0 +1,83 @@
+Engine commit 2eb3f8f (C23 host, wave32 HIP, FP32 rocBLAS dense prefill)
+Radeon RX 6750 XT, 12 GiB, PCIe 3.0 x16, i7-10700
+./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 --prompt-tokens 65408 --batch 1024 -n 128
+
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 8469 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 314 MiB
+FP32 full-attention cache per visit 25307 device tokens, 40229 mapped host tokens
+prefill-window [0,1024) 1024 tokens 4.633 s 221.04 tokens/s
+prefill-window [1024,2048) 1024 tokens 4.653 s 220.08 tokens/s
+prefill-window [2048,3072) 1024 tokens 4.723 s 216.82 tokens/s
+prefill-window [3072,4096) 1024 tokens 4.784 s 214.04 tokens/s
+prefill-window [4096,5120) 1024 tokens 4.850 s 211.13 tokens/s
+prefill-window [5120,6144) 1024 tokens 4.935 s 207.51 tokens/s
+prefill-window [6144,7168) 1024 tokens 4.964 s 206.28 tokens/s
+prefill-window [7168,8192) 1024 tokens 4.995 s 205.00 tokens/s
+prefill-window [8192,9216) 1024 tokens 5.112 s 200.31 tokens/s
+prefill-window [9216,10240) 1024 tokens 5.183 s 197.55 tokens/s
+prefill-window [10240,11264) 1024 tokens 5.266 s 194.44 tokens/s
+prefill-window [11264,12288) 1024 tokens 5.354 s 191.26 tokens/s
+prefill-window [12288,13312) 1024 tokens 5.416 s 189.07 tokens/s
+prefill-window [13312,14336) 1024 tokens 5.503 s 186.07 tokens/s
+prefill-window [14336,15360) 1024 tokens 5.545 s 184.66 tokens/s
+prefill-window [15360,16384) 1024 tokens 5.601 s 182.82 tokens/s
+prefill-window [16384,17408) 1024 tokens 5.675 s 180.44 tokens/s
+prefill-window [17408,18432) 1024 tokens 5.751 s 178.05 tokens/s
+prefill-window [18432,19456) 1024 tokens 5.818 s 176.02 tokens/s
+prefill-window [19456,20480) 1024 tokens 5.908 s 173.31 tokens/s
+prefill-window [20480,21504) 1024 tokens 5.976 s 171.35 tokens/s
+prefill-window [21504,22528) 1024 tokens 6.060 s 168.98 tokens/s
+prefill-window [22528,23552) 1024 tokens 6.115 s 167.45 tokens/s
+prefill-window [23552,24576) 1024 tokens 6.167 s 166.04 tokens/s
+prefill-window [24576,25600) 1024 tokens 6.227 s 164.45 tokens/s
+prefill-window [25600,26624) 1024 tokens 6.293 s 162.73 tokens/s
+prefill-window [26624,27648) 1024 tokens 6.375 s 160.63 tokens/s
+prefill-window [27648,28672) 1024 tokens 6.464 s 158.42 tokens/s
+prefill-window [28672,29696) 1024 tokens 6.557 s 156.18 tokens/s
+prefill-window [29696,30720) 1024 tokens 6.630 s 154.44 tokens/s
+prefill-window [30720,31744) 1024 tokens 6.698 s 152.89 tokens/s
+prefill-window [31744,32768) 1024 tokens 6.759 s 151.50 tokens/s
+prefill-window [32768,33792) 1024 tokens 6.849 s 149.51 tokens/s
+prefill-window [33792,34816) 1024 tokens 6.912 s 148.14 tokens/s
+prefill-window [34816,35840) 1024 tokens 6.993 s 146.44 tokens/s
+prefill-window [35840,36864) 1024 tokens 7.078 s 144.67 tokens/s
+prefill-window [36864,37888) 1024 tokens 7.145 s 143.32 tokens/s
+prefill-window [37888,38912) 1024 tokens 7.221 s 141.80 tokens/s
+prefill-window [38912,39936) 1024 tokens 7.279 s 140.69 tokens/s
+prefill-window [39936,40960) 1024 tokens 7.351 s 139.30 tokens/s
+prefill-window [40960,41984) 1024 tokens 7.439 s 137.66 tokens/s
+prefill-window [41984,43008) 1024 tokens 7.504 s 136.46 tokens/s
+prefill-window [43008,44032) 1024 tokens 7.592 s 134.87 tokens/s
+prefill-window [44032,45056) 1024 tokens 7.673 s 133.46 tokens/s
+prefill-window [45056,46080) 1024 tokens 7.734 s 132.40 tokens/s
+prefill-window [46080,47104) 1024 tokens 7.787 s 131.50 tokens/s
+prefill-window [47104,48128) 1024 tokens 7.833 s 130.72 tokens/s
+prefill-window [48128,49152) 1024 tokens 7.919 s 129.30 tokens/s
+prefill-window [49152,50176) 1024 tokens 8.027 s 127.58 tokens/s
+prefill-window [50176,51200) 1024 tokens 8.102 s 126.39 tokens/s
+prefill-window [51200,52224) 1024 tokens 8.189 s 125.05 tokens/s
+prefill-window [52224,53248) 1024 tokens 8.272 s 123.79 tokens/s
+prefill-window [53248,54272) 1024 tokens 8.311 s 123.21 tokens/s
+prefill-window [54272,55296) 1024 tokens 8.376 s 122.25 tokens/s
+prefill-window [55296,56320) 1024 tokens 8.417 s 121.65 tokens/s
+prefill-window [56320,57344) 1024 tokens 8.504 s 120.41 tokens/s
+prefill-window [57344,58368) 1024 tokens 8.624 s 118.74 tokens/s
+prefill-window [58368,59392) 1024 tokens 8.694 s 117.78 tokens/s
+prefill-window [59392,60416) 1024 tokens 8.782 s 116.60 tokens/s
+prefill-window [60416,61440) 1024 tokens 8.857 s 115.62 tokens/s
+prefill-window [61440,62464) 1024 tokens 8.877 s 115.36 tokens/s
+prefill-window [62464,63488) 1024 tokens 8.924 s 114.74 tokens/s
+prefill-window [63488,64512) 1024 tokens 8.973 s 114.12 tokens/s
+prefill-window [64512,65408) 896 tokens 8.057 s 111.21 tokens/s
+prefill [0,65408) 65408 tokens 435.287 s 150.26 tokens/s
+Expert staging 119 MiB
+Weights 6249 MiB VRAM, 2219 MiB mapped host
+FP32 cache moved to VRAM for decode
+Decode placement setup 2.413 s
+decode-window [65408,65440) 32 tokens 1.838 s 17.41 tokens/s
+decode-window [65440,65472) 32 tokens 1.863 s 17.17 tokens/s
+decode-window [65472,65504) 32 tokens 1.736 s 18.44 tokens/s
+decode-window [65504,65536) 32 tokens 1.619 s 19.77 tokens/s
+decode [65408,65536) 128 tokens 7.057 s 18.14 tokens/s

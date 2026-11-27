@@ -4,12 +4,16 @@
 
 // The first exchange crosses the two 16-lane rows. The remaining
 // tree stages use RDNA data-parallel primitives within each row.
-__device__ inline float wave_sum(float value) {
-    value += __shfl_down(value, 16, wave);
+__device__ inline float row_sum(float value) {
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x108, 0xf, 0xf, true));
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x104, 0xf, 0xf, true));
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x102, 0xf, 0xf, true));
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x101, 0xf, 0xf, true));
+    return value;
+}
+
+__device__ inline float wave_sum(float value) {
+    value = row_sum(value + __shfl_down(value, 16, wave));
     return __shfl(value, 0, wave);
 }
 
@@ -45,7 +49,7 @@ extern "C" __global__ void stage_experts(uint8_t *stage, Matrix m, const int *id
 __device__ __forceinline__ float quantized_dot(int type, const uint8_t *w, const float *x,
                                               int columns, int lane) {
     float sums[4] = {0};
-    for (int i = lane * 8; i < columns; i += wave * 8) {
+    for (int i = lane * 8; i < columns; i += quant_vector_lanes * 8) {
         float decoded[8];
         decode_octet(type, w, i, decoded);
         #pragma unroll
@@ -62,10 +66,13 @@ __device__ inline float situ_pair(float gate, float up) {
 
 __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, const float *input, float *output, const int *ids, int input_stride) {
     const bool fused = Routed && matrix.fused_situ;
-    const int wave_id = threadIdx.x / wave;
-    const int lane = threadIdx.x % wave;
-    const int row = fused ? blockIdx.x * 2 + wave_id % 2 + (wave_id / 2) * inner :
-        blockIdx.x * 4 + wave_id;
+    const int lanes = T == 0 || T == 30 ? wave : quant_vector_lanes;
+    const int groups = 128 / lanes;
+    const int group = threadIdx.x / lanes;
+    const int lane = threadIdx.x % lanes;
+    const int pairs = groups / 2;
+    const int row = fused ? blockIdx.x * pairs + group % pairs + (group / pairs) * inner :
+        blockIdx.x * groups + group;
     const int item = blockIdx.y;
     if (row >= matrix.rows) return;
     const int expert = Routed ? ids[item] : 0;
@@ -82,14 +89,14 @@ __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, c
         }
         value = a + b;
     }
-    float sum = wave_sum(value);
+    float sum = lanes == wave ? wave_sum(value) : row_sum(value);
     float scaled = sum * (matrix.scales ? matrix.scales[expert] : 1.f);
     if (fused) {
-        __shared__ float projections[4];
-        if (!lane) projections[wave_id] = scaled;
+        __shared__ float projections[128 / quant_vector_lanes];
+        if (!lane) projections[group] = scaled;
         __syncthreads();
-        if (!lane && wave_id < 2)
-            output[(size_t)item * inner + row] = situ_pair(scaled, projections[wave_id + 2]);
+        if (!lane && group < pairs)
+            output[(size_t)item * inner + row] = situ_pair(scaled, projections[group + pairs]);
     } else if (!lane) {
         output[(size_t)item * matrix.rows + row] = scaled;
     }
@@ -288,11 +295,8 @@ extern "C" __global__ void control_output(float *out, const float *message, cons
     if (i < elements) out[i] = (1.f - tanhf(forget[i])) * out[i] + tanhf(gain[i]) * message[i];
 }
 
-extern "C" __global__ void convolve(float *out, const float *in, const float *coeff, const float *dynamic,
-                         const float *history, int dim, int n) {
-    int c = blockDim.x * blockIdx.x + threadIdx.x;
-    int t = blockIdx.y;
-    if (c >= dim) return;
+__device__ inline float conv_value(const float *in, const float *coeff, const float *dynamic,
+                                   const float *history, int dim, int t, int c) {
     float sum = 0;
     for (int tap = 0; tap < 4; ++tap) {
         int from = t + tap - 3;
@@ -306,7 +310,22 @@ extern "C" __global__ void convolve(float *out, const float *in, const float *co
             sum = fmaf(x, dynamic[(t * kv_heads + c / head_dim) * 4 + lag], sum);
         }
     }
-    out[t * dim + c] = (sum + in[t * dim + c]) * (dynamic ? 1.f / 3.f : 0.4472135954999579f);
+    return (sum + in[t * dim + c]) * (dynamic ? 1.f / 3.f : 0.4472135954999579f);
+}
+
+__device__ inline void roll_history(float *history, int dim, int col, float value) {
+    history[col] = history[dim + col];
+    history[dim + col] = history[2 * dim + col];
+    history[2 * dim + col] = value;
+}
+
+extern "C" __global__ void convolve(float *out, const float *in, const float *coeff, const float *dynamic,
+                                    float *history, int dim, int n) {
+    int c = blockDim.x * blockIdx.x + threadIdx.x;
+    int t = blockIdx.y;
+    if (c >= dim) return;
+    out[t * dim + c] = conv_value(in, coeff, dynamic, history, dim, t, c);
+    if (n == 1) roll_history(history, dim, c, in[c]);
 }
 
 extern "C" __global__ void save_history(float *history, const float *in, int dim, int n) {
@@ -378,16 +397,45 @@ extern "C" __global__ void combine(float *out, const float *expert_output, const
 
 
 #if defined(INK_ROCBLAS)
-__device__ __forceinline__ void unpack_matrix(int type, Matrix m, float *out) {
-    int row = blockIdx.x;
-    const uint8_t *packed = matrix_row(m, 0, row, 0);
-    float *result = out + (size_t)row * m.cols;
+extern "C" __global__ void blas_gather(float *out, const float *input, const int *experts_order,
+                                      const int *counts, const int *pairs, int batch, int n, int width_in, int stride, int first) {
+    int expert_slot = blockIdx.z, item = first + blockIdx.y;
+    int expert = experts_order[expert_slot];
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= width_in) return;
+    float value = 0;
+    if (item < counts[expert]) {
+        int slot = pairs[expert * batch + item];
+        value = input[(size_t)(slot / stride) * width_in + col];
+    }
+    out[((size_t)expert_slot * n + blockIdx.y) * width_in + col] = value;
+}
+
+extern "C" __global__ void blas_scatter(float *out, const float *in, Matrix m, const int *experts_order,
+                                       const int *counts, const int *pairs, int batch, int n, int first) {
+    int expert_slot = blockIdx.z, item = first + blockIdx.y;
+    int expert = experts_order[expert_slot];
+    if (item >= counts[expert]) return;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int dest_rows = m.fused_situ ? inner : m.rows;
+    if (col >= dest_rows) return;
+    const float *value = in + ((size_t)expert_slot * n + blockIdx.y) * m.rows + col;
+    float scale = m.scales ? m.scales[expert] : 1.f;
+    int slot = pairs[expert * batch + item];
+    out[(size_t)slot * dest_rows + col] = m.fused_situ ?
+        situ_pair(value[0] * scale, value[inner] * scale) : value[0] * scale;
+}
+
+__device__ __forceinline__ void unpack_matrix(int type, Matrix m, float *out, const int *order) {
+    int row = blockIdx.x, item = blockIdx.y;
+    const uint8_t *packed = matrix_row(m, order ? order[item] : 0, row, 0);
+    float *result = out + ((size_t)item * m.rows + row) * m.cols;
     for (int i = threadIdx.x * 8; i < m.cols; i += blockDim.x * 8)
         decode_octet(type, packed, i, result + i);
 }
 
 #define UNPACK(T) \
-extern "C" __global__ void unpack_##T(Matrix m, float *out) { unpack_matrix(T, m, out); }
+extern "C" __global__ void unpack_##T(Matrix m, float *out, const int *order) { unpack_matrix(T, m, out, order); }
 UNPACK(8)
 UNPACK(12)
 UNPACK(13)
@@ -444,14 +492,53 @@ __device__ static float *cache_row(Cache cache, int position, int head) {
     return base + ((size_t)head * pitch + row) * 2 * head_dim;
 }
 
-extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start) {
+extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start, int offset) {
     int token = blockIdx.y;
     int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c < kv_width) {
-        float *p = cache_row(cache, *start + token, c / head_dim) + c % head_dim;
+        float *p = cache_row(cache, *start + offset + token, c / head_dim) + c % head_dim;
         p[0] = k[token * kv_width + c];
         p[head_dim] = v[token * kv_width + c];
     }
+}
+
+extern "C" __global__ void kv_single(Cache cache, const float *raw_k, const float *raw_v,
+                                     const float *k_coeff, const float *v_coeff,
+                                     const float *k_taps, const float *v_taps,
+                                     float *k_history, float *v_history, const int *pos) {
+    int head = blockIdx.x, lane = threadIdx.x, c = head * head_dim + lane;
+    int w = lane / wave;
+    float k = conv_value(raw_k, k_coeff, k_taps, k_history, kv_width, 0, c);
+    float v = conv_value(raw_v, v_coeff, v_taps, v_history, kv_width, 0, c);
+    roll_history(k_history, kv_width, c, raw_k[c]);
+    roll_history(v_history, kv_width, c, raw_v[c]);
+    float k_square = wave_sum(k * k), v_square = wave_sum(v * v);
+    __shared__ float ks[4], vs[4];
+    if (lane % wave == 0) {
+        ks[w] = k_square;
+        vs[w] = v_square;
+    }
+    __syncthreads();
+    float k_sum = ks[0] + (ks[1] + ks[2] + ks[3]);
+    float v_sum = vs[0] + (vs[1] + vs[2] + vs[3]);
+    float *kv = cache_row(cache, *pos, head) + lane;
+    kv[0] = k * (22.62741661f / fmaxf(sqrtf(k_sum), 22.62741661f));
+    kv[head_dim] = v * rsqrtf(v_sum / head_dim + 1e-6f);
+}
+
+extern "C" __global__ void expert_output_single(float *cur, const float *residual, const float *output,
+                                                const float *weights, const float *coeff, float *history) {
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= width) return;
+    float combined = 0;
+    for (int slot = 0; slot < selected; ++slot)
+        combined += output[slot * width + c] * weights[slot];
+    float sum = 0;
+    for (int tap = 0; tap < 3; ++tap)
+        sum = fmaf(history[tap * width + c], coeff[c * 4 + tap], sum);
+    sum = fmaf(combined, coeff[c * 4 + 3], sum);
+    cur[c] = residual[c] + (sum + combined) * 0.4472135954999579f;
+    roll_history(history, width, c, combined);
 }
 
 extern "C" __global__ void relative_scores(float *out, const float *r, const float *table) {
@@ -718,3 +805,66 @@ extern "C" __global__ void attention_merge_long(float *output, const float *part
     for (int z = 0; z < splits; ++z) sum = fmaf(parts[z * part_size + col], factors[z], sum);
     output[row * head_dim + col] = sum / total;
 }
+
+#ifdef INK_ROCBLAS
+extern "C" __global__ void weight_rows(float *scores, float *denom, const float *bias,
+                                       const float *sinks, int keys, int queries, int start) {
+    enum { group = heads / kv_heads };
+    int row = blockIdx.x, lane = threadIdx.x, wave_id = lane / wave;
+    int token = row % (group * queries) / group;
+    int head = row / (group * queries) * group + row % group;
+    int query_pos = start + token;
+    const float *distance_bias = bias + (token * heads + head) * extent;
+    float *s = scores + (size_t)row * keys;
+    float sink = sinks[token * heads + head];
+    float high = sink;
+    __shared__ float peaks[8], totals[8];
+    for (int k = lane; k < keys; k += 256) {
+        int distance = query_pos - k;
+        float value = s[k];
+        if (distance >= 0) {
+            if (distance < extent) value += distance_bias[distance];
+            high = fmaxf(high, value);
+        }
+    }
+    high = wave_max(high);
+    if (lane % wave == 0) peaks[wave_id] = high;
+    __syncthreads();
+    high = peaks[0];
+    for (int w = 1; w < 8; ++w) high = fmaxf(high, peaks[w]);
+    float sum = lane == 0 ? expf(sink - high) : 0;
+    for (int k = lane; k < keys; k += 256) {
+        int distance = query_pos - k;
+        float p = 0;
+        if (distance >= 0) {
+            float value = s[k];
+            if (distance < extent) value += distance_bias[distance];
+            p = expf(value - high);
+        }
+        s[k] = p;
+        sum += p;
+    }
+    sum = wave_sum(sum);
+    if (lane % wave == 0) totals[wave_id] = sum;
+    __syncthreads();
+    if (!lane) {
+        sum = 0;
+        for (int i = 0; i < 8; ++i) sum += totals[i];
+        denom[row] = sum;
+    }
+}
+
+extern "C" __global__ void reorder_q(float *packed, const float *q, int queries) {
+    enum { group = heads / kv_heads };
+    int head = blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
+    int row = head / group * queries * group + token * group + head % group;
+    packed[row * head_dim + feature] = q[(token * heads + head) * head_dim + feature];
+}
+
+extern "C" __global__ void reorder_output(float *out, const float *packed, const float *denom, int queries) {
+    enum { group = heads / kv_heads };
+    int head = blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
+    int row = head / group * queries * group + token * group + head % group;
+    out[(token * heads + head) * head_dim + feature] = packed[row * head_dim + feature] / denom[row];
+}
+#endif

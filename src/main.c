@@ -32,8 +32,8 @@ static void usage(FILE *out) {
         "  --seed N               Set the sampling seed\n"
         "  --model PATH           Override the default GGUF\n"
         "  --context N            Override preset context length\n"
-        "  --batch N              Override prompt microbatch (1–2048)\n"
-        "  --blas-prefill         Use optional FP32 rocBLAS dense projections\n"
+        "  --batch N              Override prompt microbatch (1–4096)\n"
+        "  --blas-prefill         Use optional FP32 rocBLAS for prefill\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
         "  --expert-profile PATH  Use routing frequencies for expert residency with --gpu-kv\n"
@@ -112,7 +112,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--file") || IS("-f")) opt.file = VALUE();
         else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
         else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
-        else if (IS("--batch")) opt.batch = number(VALUE(), 1, 2048);
+        else if (IS("--batch")) opt.batch = number(VALUE(), 1, 4096);
         else if (IS("--prompt-tokens")) opt.bench_prompt = number(VALUE(), 1, 1048576);
         else if (IS("--report-every")) opt.report = number(VALUE(), 1, 1048576);
         else if (IS("--decode-report-every")) opt.decode_report = number(VALUE(), 1, 1048576);

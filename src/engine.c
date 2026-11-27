@@ -16,7 +16,10 @@ enum {
     PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SCORES,
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
 };
-enum { profile_marks = 400, attention_batch = 32, dense_unpack_limit = 3072 * 2304 };
+enum {
+    profile_marks = 400, attention_batch = 32, dense_unpack_limit = 3072 * 2304,
+    blas_expert_group = 4, blas_expert_tile = 256, blas_expert_min_batch = 512
+};
 typedef struct {
     hipEvent_t event[profile_marks];
     unsigned label[profile_marks], used, batches[2];
@@ -41,7 +44,7 @@ typedef struct {
 
 #define KERNELS(X) \
     X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
-    X(add) X(gate_attention) X(route) X(combine) X(save_kv) X(relative_scores) \
+    X(add) X(gate_attention) X(route) X(combine) X(expert_output_single) X(save_kv) X(kv_single) X(relative_scores) \
     X(attention_parts) X(attention_decode_gqa) X(attention_prefill) X(attention_merge) X(attention_merge_long)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
@@ -56,7 +59,10 @@ struct Engine {
 #ifdef INK_ROCBLAS
     rocblas_handle blas;
     hipFunction_t unpack[43];
-    float *dequant;
+    float *dequant, *blas_query, *blas_result, *blas_denominator;
+    hipFunction_t blas_pack, blas_weight, blas_unpack, blas_gather, blas_scatter;
+    float *blas_inputs, *blas_outputs;
+    int *blas_counts, *blas_order, *blas_order_gpu, blas_experts;
 #endif
     unsigned *expert_usage;
     const char *record_experts, *expert_profile;
@@ -191,6 +197,11 @@ static void prepare_kernels(Engine *e, const char *path) {
     const int types[] = {0,8,12,13,14,16,17,18,19,22,23,30,39,40,42};
 #ifdef INK_ROCBLAS
     if (e->blas) {
+        get_kernel(e, &e->blas_pack, "reorder_q");
+        get_kernel(e, &e->blas_weight, "weight_rows");
+        get_kernel(e, &e->blas_unpack, "reorder_output");
+        get_kernel(e, &e->blas_gather, "blas_gather");
+        get_kernel(e, &e->blas_scatter, "blas_scatter");
         for (unsigned i = 1; i < sizeof types / sizeof *types; ++i) {
             char name[32];
             snprintf(name, sizeof name, "unpack_%d", types[i]);
@@ -208,17 +219,65 @@ static void prepare_kernels(Engine *e, const char *path) {
     }
 }
 
+#ifdef INK_ROCBLAS
+static void project_experts_blas(Engine *e, Matrix m, const float *in, float *out, int batch, int stride) {
+    const float one = 1.f, zero = 0.f;
+    const int *counts = e->counts, *pairs = e->pairs;
+    int out_width = m.fused_situ ? inner : m.rows;
+    for (int at = 0; at < e->blas_experts; at += blas_expert_group) {
+        int group = min_i(blas_expert_group, e->blas_experts - at);
+        const int *order = e->blas_order_gpu + at;
+        int population = e->blas_counts[e->blas_order[at]];
+        void *unpack[] = {&m, &e->dequant, &order};
+        launch(e, e->unpack[m.type], "unpack experts", m.rows, group, 1, 128, 1, unpack);
+        for (int first = 0; first < population; first += blas_expert_tile) {
+            int n = GRID(min_i(blas_expert_tile, population - first), 8) * 8;
+            void *gather[] = {&e->blas_inputs, &in, &order, &counts, &pairs, &batch, &n, &m.cols, &stride, &first};
+            launch(e, e->blas_gather, "gather experts", GRID(m.cols, 128), n, group, 128, 1, gather);
+            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
+                 m.rows, n, m.cols, &one, e->dequant, m.cols, (rocblas_stride)m.rows * m.cols,
+                 e->blas_inputs, m.cols, (rocblas_stride)n * m.cols, &zero,
+                 e->blas_outputs, m.rows, (rocblas_stride)n * m.rows, group));
+            void *scatter[] = {&out, &e->blas_outputs, &m, &order, &counts, &pairs, &batch, &n, &first};
+            launch(e, e->blas_scatter, "scatter experts", GRID(out_width, 128), n, group, 128, 1, scatter);
+        }
+    }
+}
+
+static void prepare_expert_blas(Engine *e) {
+    HIP(hipMemcpyAsync(e->blas_counts, e->counts, experts * sizeof(int), hipMemcpyDeviceToHost, e->stream));
+    HIP(hipStreamSynchronize(e->stream));
+    e->blas_experts = 0;
+    for (int expert = 0; expert < experts; ++expert) {
+        if (!e->blas_counts[expert]) continue;
+        int at = e->blas_experts++;
+        while (at > 0 && e->blas_counts[e->blas_order[at - 1]] < e->blas_counts[expert]) {
+            e->blas_order[at] = e->blas_order[at - 1];
+            --at;
+        }
+        e->blas_order[at] = expert;
+    }
+    HIP(hipMemcpyAsync(e->blas_order_gpu, e->blas_order, e->blas_experts * sizeof(int),
+                       hipMemcpyHostToDevice, e->stream));
+}
+#endif
+
 static void project(Engine *e, Matrix m, const float *in, float *out, int n, bool routed, int stride) {
     const int *ids = routed ? e->ids : nullptr;
     const int *counts = routed ? e->counts : nullptr;
     const int *pairs = routed ? e->pairs : nullptr;
 #ifdef INK_ROCBLAS
+    if (e->blas && routed && n >= blas_expert_min_batch && !m.mapped_weights && m.type != 0) {
+        project_experts_blas(e, m, in, out, n, stride);
+        return;
+    }
     size_t matrix_values = (size_t)m.rows * m.cols;
     if (e->blas && n >= 128 && !routed && !m.scales &&
         matrix_values >= 1024 * 1024 && matrix_values <= dense_unpack_limit) {
         const float *dense = (const float *)m.data;
         if (m.type != 0) {
-            void *args[] = {&m, &e->dequant};
+            const int *order = nullptr;
+            void *args[] = {&m, &e->dequant, &order};
             launch(e, e->unpack[m.type], "unpack", m.rows, 1, 1, 128, 1, args);
             dense = e->dequant;
         }
@@ -245,7 +304,8 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
     }
     if (n == 1) {
         void *args[] = {&m, &in, &out, &ids, &stride};
-        launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 4), routed ? selected : 1, 1, 128, 1, args);
+        int lanes = m.type == 0 || m.type == 30 ? wave : quant_vector_lanes;
+        launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 128 / lanes), routed ? selected : 1, 1, 128, 1, args);
     } else {
         void *args[] = {&m, &in, &out, &n, &counts, &pairs, &stride};
         launch(e, e->mat[2 + routed][m.type], "matmul", GRID(m.rows, 32), routed ? 1 : GRID(n, 32),
@@ -569,7 +629,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     enum { row_floats = 2 * kv_width, histories = 3 * (2 * kv_width + 2 * width), full_count = 8 };
     float *history = GPU(float, 48 * histories);
     HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
-    const int sliding_capacity = min_i(e->capacity, extent + e->max_batch - 1);
+    const int sliding_capacity = min_i(e->capacity, extent + min_i(e->max_batch, attention_batch) - 1);
     float *sliding = GPU(float, (size_t)40 * sliding_capacity * row_floats);
     for (int slot = 0; slot < 48; ++slot) {
         SequenceLayer *s = &e->sequence[slot];
@@ -591,7 +651,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     const size_t reserve = 448ul << 20;
     const size_t usable = available > reserve ? available - reserve : 0;
     const int budget_rows = usable / row_bytes;
-    const int stage_limit = (384ul << 20) / row_bytes;
+    const int stage_limit = (512ul << 20) / row_bytes;
     bool allow_stage = !require_full && e->max_batch >= 8 && !getenv("INK_NO_KV_STAGE");
     int resident = require_full ? e->capacity : min_i(e->capacity, budget_rows / full_count);
     if (allow_stage && resident < e->capacity && budget_rows > e->capacity) {
@@ -680,7 +740,7 @@ static float *convolution(Engine *e, const float *x, const float *coeff, const f
                           float *history, int dim) {
     float *out = TEMP(e->n * dim);
     LAUNCH(convolve, GRID(dim, 128), e->n, 1, 128, 1, &out, &x, &coeff, &dynamic, &history, &dim, &e->n);
-    ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
+    if (e->n > 1) ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
     return out;
 }
 
@@ -700,25 +760,70 @@ static void control(Engine *e, float *x, const float *message, Controller c) {
     e->temporary.used = mark;
 }
 
+#ifdef INK_ROCBLAS
+static void blas_attention(Engine *e, Cache cache, const float *q, const float *sink,
+                           float *out, int start, int count) {
+    int keys = start + count;
+    int slots = count * (heads / kv_heads);
+    const float *blocks[] = {cache.device, cache.tail};
+    int sizes[] = {min_i(keys, cache.resident), keys > cache.resident ? keys - cache.resident : 0};
+    const int pitches[] = {cache.resident, cache.tail_capacity};
+    const float scale = 0.08838834764831845f, zero = 0.f, one = 1.f;
+    void *pack[] = {&e->blas_query, &q, &count};
+    launch(e, e->blas_pack, "pack queries", heads, count, 1, head_dim, 1, pack);
+    for (int i = 0, offset = 0; i < 2; ++i) {
+        int size = sizes[i];
+        if (!size) continue;
+        BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
+             size, slots, head_dim, &scale, blocks[i], 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
+             e->blas_query, head_dim, slots * head_dim, &zero, e->partials + offset, keys,
+             (rocblas_stride)keys * slots, kv_heads));
+        offset += size;
+    }
+    void *weight[] = {&e->partials, &e->blas_denominator, &e->bias, &sink, &keys, &count, &start};
+    launch(e, e->blas_weight, "weight attention", count * heads, 1, 1, 256, 1, weight);
+    for (int i = 0, offset = 0; i < 2; ++i) {
+        int size = sizes[i];
+        if (!size) continue;
+        BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none, rocblas_operation_none,
+             head_dim, slots, size, &one, blocks[i] + head_dim, 2 * head_dim,
+             (rocblas_stride)pitches[i] * 2 * head_dim, e->partials + offset, keys,
+             (rocblas_stride)keys * slots, i ? &one : &zero, e->blas_result, head_dim, head_dim * slots, kv_heads));
+        offset += size;
+    }
+    void *unpack[] = {&out, &e->blas_result, &e->blas_denominator, &count};
+    launch(e, e->blas_unpack, "unpack attention", heads, count, 1, head_dim, 1, unpack);
+}
+#endif
+
 static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *const input[3]) {
     mark(e, PROFILE_MISC);
     float *q = multiply(e, l->q, input[0]);
     const float *raw_k = multiply(e, l->k, input[1]);
     const float *k_taps = l->sliding ? nullptr : multiply(e, l->k_dynamic, input[1]);
-    float *k = convolution(e, raw_k, l->k_conv, k_taps, s->k_history, kv_width);
     const float *raw_v = multiply(e, l->v, input[2]);
     const float *v_taps = l->sliding ? nullptr : multiply(e, l->v_dynamic, input[2]);
-    float *v = convolution(e, raw_v, l->v_conv, v_taps, s->v_history, kv_width);
     float *r = multiply(e, l->rel, input[0]);
     const float *sink = multiply(e, l->sink, input[0]);
 
     bool scale_position = !l->sliding;
     normalize(e, q, q, l->q_clip, head_dim, heads, 22.62741661f, scale_position);
-    normalize(e, k, k, nullptr, head_dim, kv_heads, 22.62741661f, false);
     normalize(e, r, r, l->rel_clip, relative, heads, 8.f, scale_position);
-    v = rms(e, v, nullptr, head_dim, kv_heads);
-    mark(e, PROFILE_ATTN_PROJECTIONS);
-    LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1, &s->cache, &k, &v, &e->position_gpu);
+    float *k = nullptr, *v = nullptr;
+    if (e->n == 1) {
+        LAUNCH(kv_single, kv_heads, 1, 1, head_dim, 1, &s->cache, &raw_k, &raw_v, (void *)&l->k_conv,
+               (void *)&l->v_conv, &k_taps, &v_taps, &s->k_history, &s->v_history, &e->position_gpu);
+        mark(e, PROFILE_ATTN_PROJECTIONS);
+    } else {
+        k = convolution(e, raw_k, l->k_conv, k_taps, s->k_history, kv_width);
+        v = convolution(e, raw_v, l->v_conv, v_taps, s->v_history, kv_width);
+        normalize(e, k, k, nullptr, head_dim, kv_heads, 22.62741661f, false);
+        v = rms(e, v, nullptr, head_dim, kv_heads);
+        mark(e, PROFILE_ATTN_PROJECTIONS);
+        if (!l->sliding)
+            LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1,
+                   &s->cache, &k, &v, &e->position_gpu, ARG(int, 0));
+    }
     Cache attention_cache = s->cache;
     int tail_positions = e->next_pos + e->n - attention_cache.resident;
     if (e->n >= 8 && s->host_tail && e->kv_stage && tail_positions > 0) {
@@ -739,6 +844,12 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     float *result = TEMP(values);
     for (int offset = 0; offset < e->n; offset += attention_batch) {
         int count = min_i(attention_batch, e->n - offset);
+        if (l->sliding && k) {
+            const float *k_slice = k + offset * kv_width;
+            const float *v_slice = v + offset * kv_width;
+            LAUNCH(save_kv, kv_width / 128, count, 1, 128, 1,
+                   &s->cache, &k_slice, &v_slice, &e->position_gpu, &offset);
+        }
         int start = e->next_pos + offset;
         int limit = start + count;
         int keys = window ? min_i(window + min_i(query_tile, count) - 1, limit) : limit;
@@ -749,6 +860,13 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
         float *slice_result = result + offset * heads * head_dim;
         LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
                &e->bias, &rel_slice, (void *)&l->rel_bias);
+#ifdef INK_ROCBLAS
+        if (e->blas && !window && count >= 16 && limit >= 8192 &&
+            (limit <= attention_cache.resident || (e->kv_stage && attention_cache.tail == e->kv_stage))) {
+            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count);
+            continue;
+        }
+#endif
         if (count == 1) {
             if (!window && splits >= 64 && e->enable_gqa_decode) {
                 LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1,
@@ -777,7 +895,8 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     return out;
 }
 
-static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x, int slot) {
+static void feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x,
+                         float *cur, const float *residual, int slot) {
     mark(e, PROFILE_MISC);
     const float *input = rms(e, x, l->ffn_norm, width, 1);
     const float *router = multiply(e, l->router, input);
@@ -785,6 +904,9 @@ static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x
     unsigned *usage = e->expert_usage ? e->expert_usage + slot * experts : nullptr;
     LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias,
            &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n, &usage);
+#ifdef INK_ROCBLAS
+    if (e->blas && e->n >= blas_expert_min_batch) prepare_expert_blas(e);
+#endif
     mark(e, PROFILE_ROUTING);
     int hidden_size = e->n * selected * inner;
     float *hidden = TEMP(hidden_size);
@@ -792,11 +914,16 @@ static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x
     float *down = TEMP((size_t)e->n * selected * width);
     project(e, l->down, hidden, down, e->n, true, 1);
     int elements = e->n * width;
-    float *out = TEMP(elements);
-    ELEMENTS(combine, elements, &out, &down, &e->routing_weights, &elements);
-    out = convolution(e, out, l->ffn_conv, nullptr, s->ffn_history, width);
+    if (e->n == 1) {
+        ELEMENTS(expert_output_single, width, &cur, &residual, &down, &e->routing_weights,
+                 (void *)&l->ffn_conv, &s->ffn_history);
+    } else {
+        float *out = TEMP(elements);
+        ELEMENTS(combine, elements, &out, &down, &e->routing_weights, &elements);
+        out = convolution(e, out, l->ffn_conv, nullptr, s->ffn_history, width);
+        ELEMENTS(add, elements, &cur, &residual, &out, &elements);
+    }
     mark(e, PROFILE_EXPERTS);
-    return out;
 }
 
 static void visit(Engine *e, int slot, float *cur, States *blocks, const States *bank) {
@@ -845,13 +972,12 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
     const float *ffn_state = normalized_state(e, retained, false);
     float *ffn = mix_states(e, *blocks, ffn_state, l->ffn_mix, 1);
     if (message) control(e, ffn, message + 3 * elements, l->controllers[3]);
-    const float *after_ffn = feed_forward(e, l, s, ffn, slot);
-    ELEMENTS(add, elements, &cur, &retained, &after_ffn, &elements);
+    feed_forward(e, l, s, ffn, cur, retained, slot);
 }
 
 Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv, bool blas_prefill,
                     const char *profile, const char *record_experts) {
-    if (context <= 0 || batch <= 0 || batch > 2048) fail("Invalid context or microbatch capacity");
+    if (context <= 0 || batch <= 0 || batch > 4096) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;
     e->embeddings = gguf_tensor(model, "token_embd.weight");
@@ -877,7 +1003,21 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         BLAS(rocblas_create_handle(&e->blas));
         BLAS(rocblas_set_stream(e->blas, e->stream));
         BLAS(rocblas_set_atomics_mode(e->blas, rocblas_atomics_not_allowed));
-        e->dequant = GPU(float, dense_unpack_limit);
+        size_t values = attention_batch * heads * head_dim;
+        bool expert_blas = batch >= blas_expert_min_batch;
+        size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
+        size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
+        e->dequant = GPU(float, unpack_values + 2 * values + attention_batch * heads + 2 * expert_values);
+        e->blas_query = e->dequant + unpack_values;
+        e->blas_result = e->blas_query + values;
+        e->blas_denominator = e->blas_result + values;
+        if (expert_blas) {
+            e->blas_inputs = e->blas_denominator + attention_batch * heads;
+            e->blas_outputs = e->blas_inputs + expert_values;
+            HIP(hipHostMalloc((void **)&e->blas_counts, 2 * experts * sizeof(int), hipHostMallocDefault));
+            e->blas_order = e->blas_counts + experts;
+            e->blas_order_gpu = GPU(int, experts);
+        }
     }
 #else
     if (blas_prefill) fail("--blas-prefill requires a build with INK_ROCBLAS=1");
@@ -915,7 +1055,21 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     return e;
 }
 
+#ifdef INK_ROCBLAS
+static void close_blas(Engine *e) {
+    if (!e->blas) return;
+    BLAS(rocblas_destroy_handle(e->blas));
+    e->blas = nullptr;
+    release_gpu(e, e->dequant);
+    if (e->blas_counts) HIP(hipHostFree(e->blas_counts));
+    release_gpu(e, e->blas_order_gpu);
+}
+#endif
+
 bool engine_prepare_decode(Engine *e, int tokens) {
+#ifdef INK_ROCBLAS
+    if (tokens > 0) close_blas(e);
+#endif
     if (!e->adaptive_kv || !e->full_host || tokens <= 0) return false;
     int resident = e->sequence[5].cache.resident;
     int limit = e->next_pos + min_i(tokens, e->capacity - e->next_pos);
@@ -926,6 +1080,20 @@ bool engine_prepare_decode(Engine *e, int tokens) {
         HIP(hipGraphExecDestroy(e->decode_graph));
         e->decode_graph = nullptr;
     }
+
+    // Prefill and decode share the same histories and packed weights, but
+    // decode needs a fraction of the activation and attention workspace.
+    release_gpu(e, e->temporary.base);
+    release_gpu(e, e->persistent.base);
+    release_gpu(e, e->partials);
+    release_gpu(e, e->bias);
+    e->temporary.limit = 64000;
+    e->persistent.limit = width * 12;
+    e->temporary.base = GPU(float, e->temporary.limit);
+    e->persistent.base = GPU(float, e->persistent.limit);
+    e->partials = GPU(float, (size_t)heads * GRID(e->capacity, span) * part_size);
+    e->bias = GPU(float, (size_t)heads * extent);
+    e->max_batch = 1;
 
     // Continue with the same FP32 K/V values and convolution history.
     // Releasing the packed weight pool makes room for the complete cache.
@@ -994,7 +1162,7 @@ void engine_close(Engine *e) {
     HIP(hipHostFree(e->position_host));
     HIP(hipHostFree(e->logits_host));
 #ifdef INK_ROCBLAS
-    if (e->blas) BLAS(rocblas_destroy_handle(e->blas));
+    close_blas(e);
 #endif
     HIP(hipModuleUnload(e->module));
     HIP(hipStreamDestroy(e->stream));
