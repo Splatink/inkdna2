@@ -1,0 +1,35 @@
+FP32 sliding-window BLAS prefill and 1,024-pair expert tiles
+Radeon RX 6750 XT, 12 GiB, PCIe 3.0 x16, i7-10700
+./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 --prompt-tokens 65408 --batch 4096 --report-every 4096 -n 128
+
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 8469 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 448 MiB
+FP32 full-attention cache per visit 8155 device tokens, 57381 mapped host tokens
+prefill-window [0,4096) 4096 tokens 7.784 s 526.19 tokens/s
+prefill-window [4096,8192) 4096 tokens 8.104 s 505.44 tokens/s
+prefill-window [8192,12288) 4096 tokens 9.927 s 412.62 tokens/s
+prefill-window [12288,16384) 4096 tokens 10.548 s 388.30 tokens/s
+prefill-window [16384,20480) 4096 tokens 11.272 s 363.38 tokens/s
+prefill-window [20480,24576) 4096 tokens 11.618 s 352.54 tokens/s
+prefill-window [24576,28672) 4096 tokens 12.115 s 338.10 tokens/s
+prefill-window [28672,32768) 4096 tokens 12.610 s 324.83 tokens/s
+prefill-window [32768,36864) 4096 tokens 13.868 s 295.35 tokens/s
+prefill-window [36864,40960) 4096 tokens 17.206 s 238.05 tokens/s
+prefill-window [40960,45056) 4096 tokens 16.319 s 250.99 tokens/s
+prefill-window [45056,49152) 4096 tokens 17.085 s 239.74 tokens/s
+prefill-window [49152,53248) 4096 tokens 17.936 s 228.37 tokens/s
+prefill-window [53248,57344) 4096 tokens 18.740 s 218.57 tokens/s
+prefill-window [57344,61440) 4096 tokens 19.459 s 210.49 tokens/s
+prefill-window [61440,65408) 3968 tokens 19.618 s 202.26 tokens/s
+prefill [0,65408) 65408 tokens 224.211 s 291.73 tokens/s
+Expert staging 87 MiB
+Weights 7118 MiB VRAM, 1350 MiB mapped host
+FP32 cache moved to VRAM for decode
+Decode placement setup 2.315 s
+decode-window [65408,65440) 32 tokens 2.188 s 14.63 tokens/s
+decode-window [65440,65472) 32 tokens 1.507 s 21.23 tokens/s
+decode-window [65472,65504) 32 tokens 2.360 s 13.56 tokens/s
+decode-window [65504,65536) 32 tokens 1.509 s 21.21 tokens/s
+decode [65408,65536) 128 tokens 7.563 s 16.92 tokens/s

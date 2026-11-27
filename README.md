@@ -44,7 +44,7 @@ INK_ROCBLAS=1 ./build.sh
 ./run.sh 64k-fast --file large-prompt.txt -n 128
 ```
 
-This uses FP32 BLAS for large dense and expert projections and qualifying full-attention prefill batches. The custom kernels handle sliding-window attention, smaller workloads, and generation.
+This uses FP32 BLAS for large dense and expert projections and qualifying full and sliding-window attention slices. The custom kernels handle smaller workloads and generation.
 
 ## Verify and benchmark
 

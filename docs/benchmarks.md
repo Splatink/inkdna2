@@ -37,6 +37,7 @@ Both engines used the same 65,408 raw token IDs followed by a reported count of 
 | --- | ---: | ---: |
 | Original InkDNA | 290.81 | 24.93 |
 | InkDNA2, wide FP32 attention | 286.24 | 21.22 |
+| InkDNA2, sliding-window FP32 BLAS and larger expert tiles | 291.73 | 16.92 |
 
 Reproduce the original run with `./tests/bench-original.py --server-log /tmp/inkdna-original.log`. Use `--original PATH` or `--model PATH` to point to another checkout or model path. [Original server timings](results/rdna2-64k-original.txt)
 
@@ -61,6 +62,27 @@ The 4,096-token-batch run with FP32 BLAS for dense projections, experts, and ful
 With 128-query slices, the same full prompt reached 452.07 tokens/s in the first window and 209.24 in the last. The decode windows ranged from 21.19 to 21.24 tokens/s, with 2.380 seconds of setup before generation. See [rdna2-64k-wide.txt](results/rdna2-64k-wide.txt).
 
 An isolated full-attention probe using synthetic FP32 inputs measured 1.414 ms per layer for one query at 65,536 positions with grouped decode and 1.441 ms with separate query heads. With 32 queries, the prefill tile took 16.964 ms per layer against 23.709 ms for separate query heads. An independent FP32 BLAS probe took 12.314 ms against 16.913 ms for the native tile at the same dimensions, with maximum absolute output difference 1.26e-8. A follow-up probe kept the score workspace fixed by splitting the KV heads into groups. With 32, 64, and 128 queries, it measured 12.311, 22.587, and 44.560 ms per layer respectively. The production path in the recorded full run used 32 queries per slice.
+
+## Sliding-window FP32 prefill
+
+The rocBLAS path batches up to 128 queries for sliding attention, handles both spans at a KV ring wrap, and applies the sliding and causal masks before normalizing. The expert projections use larger tiles to reduce the number of small GEMMs. All attention and projection calculations stay in FP32.
+
+The following profiled runs used the same first 4,096 tokens at 65,536 context capacity and a 4,096-token microbatch.
+
+| Build | Prefill tokens/s | Attention scores ms | Expert projections and activation ms |
+| --- | ---: | ---: | ---: |
+| Previous FP32 path | 447.78 | 2,086.182 | 5,005.071 |
+| Sliding and short full-attention BLAS | 500.30 | 1,102.380 | 5,006.971 |
+| With the larger expert tile | 523.87 | 1,099.511 | 4,637.907 |
+
+All three selected token 13. Over 200,058 final logits, the larger-tile build had RMSE `6.92e-5` and a maximum absolute difference of `1.99e-4` from the previous FP32 path.
+
+In the unprofiled 65,408-token prompt and 128-step decode run, the first two windows reached 526.19 and 505.44 prompt tokens/s. The final prompt window fell to 202.26 tokens/s, and mean prefill was 291.73 tokens/s. The four decode windows ranged from 13.56 to 21.23 tokens/s, with a mean of 16.92. This run filled all 65,536 positions. Both sustained throughput targets remain open. [Full benchmark log](results/rdna2-64k-sliding-blas.txt)
+
+~~~sh
+INK_PROFILE=1 ./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
+  --prompt-tokens 4096 --batch 4096 --report-every 4096 -n 0 --dump-logits /tmp/inkdna2-4k.logits
+~~~
 
 ## Measurement method
 

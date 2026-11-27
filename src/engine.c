@@ -18,7 +18,7 @@ enum {
 };
 enum {
     profile_marks = 400, attention_batch = 32, blas_attention_batch = 128, dense_unpack_limit = 3072 * 2304,
-    blas_expert_group = 4, blas_expert_tile = 256, blas_expert_min_batch = 512
+    blas_expert_group = 4, blas_expert_tile = 1024, blas_expert_min_batch = 512
 };
 typedef struct {
     hipEvent_t event[profile_marks];
@@ -629,7 +629,12 @@ static void allocate_sequence(Engine *e, bool require_full) {
     enum { row_floats = 2 * kv_width, histories = 3 * (2 * kv_width + 2 * width), full_count = 8 };
     float *history = GPU(float, 48 * histories);
     HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
-    const int sliding_capacity = min_i(e->capacity, extent + min_i(e->max_batch, attention_batch) - 1);
+    int sliding_batch = attention_batch;
+#ifdef INK_ROCBLAS
+    if (e->blas) sliding_batch = blas_attention_batch;
+#endif
+    // Keep the entire first query's window when writing a full slice to the ring.
+    const int sliding_capacity = min_i(e->capacity, extent + min_i(e->max_batch, sliding_batch) - 1);
     float *sliding = GPU(float, (size_t)40 * sliding_capacity * row_floats);
     for (int slot = 0; slot < 48; ++slot) {
         SequenceLayer *s = &e->sequence[slot];
@@ -767,17 +772,22 @@ static void control(Engine *e, float *out, const float *x, const float *message,
 
 #ifdef INK_ROCBLAS
 static void blas_attention(Engine *e, Cache cache, const float *q, const float *sink,
-                           float *out, int start, int count) {
-    int keys = start + count;
+                           float *out, int start, int count, int window) {
+    int oldest = window && start >= window ? start - window + 1 : 0;
+    int keys = start + count - oldest;
     int slots = count * (heads / kv_heads);
-    const float *blocks[] = {cache.device, cache.tail};
-    int sizes[] = {min_i(keys, cache.resident), keys > cache.resident ? keys - cache.resident : 0};
-    const int pitches[] = {cache.resident, cache.tail_capacity};
+    // Split the logical key range at the ring wrap or the full-cache device boundary.
+    int row = window ? oldest % cache.capacity : 0;
+    int first_size = min_i(keys, cache.resident - row);
+    const float *blocks[] = {cache.device + row * 2 * head_dim, window ? cache.device : cache.tail};
+    const int sizes[] = {first_size, keys - first_size};
+    const int pitches[] = {cache.resident, window ? cache.resident : cache.tail_capacity};
     const float scale = 0.08838834764831845f, zero = 0.f, one = 1.f;
     void *pack[] = {&e->blas_query, &q, &count};
     launch(e, e->blas_pack, "pack queries", heads, count, 1, head_dim, 1, pack);
     // Partition heads to keep the score matrix within the native score workspace.
-    int head_batch = kv_heads * attention_batch / count;
+    size_t workspace = (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
+    int head_batch = min_i(kv_heads, workspace / ((size_t)keys * slots));
     for (int first = 0; first < kv_heads; first += head_batch) {
         int group = min_i(head_batch, kv_heads - first);
         float *query = e->blas_query + first * slots * head_dim;
@@ -792,7 +802,8 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
                  (rocblas_stride)keys * slots, group));
             offset += size;
         }
-        void *weight[] = {&e->partials, &denominator, &e->bias, &sink, &keys, &count, &start, &first};
+        void *weight[] = {&e->partials, &denominator, &e->bias, &sink, &keys, &count,
+                          &start, &first, &oldest, &window};
         launch(e, e->blas_weight, "weight attention", slots * group, 1, 1, 256, 1, weight);
         for (int i = 0, offset = 0; i < 2; ++i) {
             int size = sizes[i];
@@ -860,9 +871,10 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
 #ifdef INK_ROCBLAS
         int wide = min_i(blas_attention_batch, e->n - offset);
         int wide_limit = e->next_pos + offset + wide;
-        if (e->blas && !window && wide >= 16 && wide_limit >= 8192 &&
-            (wide_limit <= attention_cache.resident || (e->kv_stage && attention_cache.tail == e->kv_stage)))
-            count = wide;
+        bool use_blas = e->blas && wide >= 64 &&
+            (window || wide_limit <= attention_cache.resident ||
+             (e->kv_stage && attention_cache.tail == e->kv_stage));
+        if (use_blas) count = wide;
 #endif
         if (l->sliding && k) {
             const float *k_slice = k + offset * kv_width;
@@ -881,9 +893,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
                &e->bias, &rel_slice, (void *)&l->rel_bias);
 #ifdef INK_ROCBLAS
-        if (e->blas && !window && count >= 16 && limit >= 8192 &&
-            (limit <= attention_cache.resident || (e->kv_stage && attention_cache.tail == e->kv_stage))) {
-            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count);
+        if (use_blas) {
+            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window);
             continue;
         }
 #endif

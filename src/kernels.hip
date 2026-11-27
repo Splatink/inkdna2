@@ -807,7 +807,8 @@ extern "C" __global__ void attention_merge_long(float *output, const float *part
 
 #ifdef INK_ROCBLAS
 extern "C" __global__ void weight_rows(float *scores, float *denom, const float *bias,
-                                       const float *sinks, int keys, int queries, int start, int first_kv) {
+                                       const float *sinks, int keys, int queries, int start,
+                                       int first_kv, int oldest, int window) {
     enum { group = heads / kv_heads };
     int row = blockIdx.x, lane = threadIdx.x, wave_id = lane / wave;
     int token = row % (group * queries) / group;
@@ -819,9 +820,9 @@ extern "C" __global__ void weight_rows(float *scores, float *denom, const float 
     float high = sink;
     __shared__ float peaks[8], totals[8];
     for (int k = lane; k < keys; k += 256) {
-        int distance = query_pos - k;
+        int distance = query_pos - oldest - k;
         float value = s[k];
-        if (distance >= 0) {
+        if (distance >= 0 && (!window || distance < window)) {
             if (distance < extent) value += distance_bias[distance];
             high = fmaxf(high, value);
         }
@@ -833,9 +834,9 @@ extern "C" __global__ void weight_rows(float *scores, float *denom, const float 
     for (int w = 1; w < 8; ++w) high = fmaxf(high, peaks[w]);
     float sum = lane == 0 ? expf(sink - high) : 0;
     for (int k = lane; k < keys; k += 256) {
-        int distance = query_pos - k;
+        int distance = query_pos - oldest - k;
         float p = 0;
-        if (distance >= 0) {
+        if (distance >= 0 && (!window || distance < window)) {
             float value = s[k];
             if (distance < extent) value += distance_bias[distance];
             p = expf(value - high);
