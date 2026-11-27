@@ -4,15 +4,6 @@
 #include "gguf.h"
 #include "kernel_types.h"
 
-enum {
-    bonsai_layers = 64, bonsai_width = 5120, bonsai_ffn = 17408, bonsai_vocab = 248320,
-    bonsai_heads = 24, bonsai_kv_heads = 4, bonsai_head = 256, bonsai_rope = 64,
-    bonsai_full_interval = 4, bonsai_conv = 4, bonsai_state = 128,
-    bonsai_key_groups = 16, bonsai_value_heads = 48,
-    bonsai_value = bonsai_state * bonsai_value_heads,
-    bonsai_qkv = bonsai_value + 2 * bonsai_state * bonsai_key_groups
-};
-
 typedef struct {
     Matrix norm, post_norm, gate, up, down;
     union {
@@ -32,5 +23,10 @@ typedef struct {
 
 BonsaiWeights *bonsai_weights_open(const Gguf *model);
 void bonsai_weights_close(BonsaiWeights *weights);
+typedef struct Bonsai Bonsai;
+Bonsai *bonsai_open(const Gguf *model, const char *kernels, int context);
+void bonsai_submit(Bonsai *engine, const int *tokens, int count, float *logits);
+int bonsai_position(const Bonsai *engine);
+void bonsai_close(Bonsai *engine);
 
 #endif

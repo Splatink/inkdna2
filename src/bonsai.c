@@ -174,3 +174,185 @@ void bonsai_weights_close(BonsaiWeights *w) {
     HIP(hipFree(w->storage));
     free(w);
 }
+
+#define BONSAI_KERNELS(X) \
+    X(bonsai_embedding) X(bonsai_rotate) X(vector_143) X(vector_0) X(norm) \
+    X(bonsai_conv_step) X(bonsai_delta) X(bonsai_split_q) X(bonsai_rope_text) \
+    X(bonsai_kv_store) X(bonsai_attention) X(bonsai_swiglu) X(bonsai_residual)
+#define ENUM(name) K_##name,
+enum { BONSAI_KERNELS(ENUM) kernel_count };
+#undef ENUM
+
+enum {
+    delta_layers = bonsai_layers - bonsai_layers / bonsai_full_interval,
+    full_layers = bonsai_layers / bonsai_full_interval,
+    history_stride = (bonsai_conv - 1) * bonsai_qkv,
+    state_stride = bonsai_value_heads * bonsai_state * bonsai_state,
+};
+
+struct Bonsai {
+    BonsaiWeights *weights;
+    hipModule_t module;
+    hipFunction_t kernels[kernel_count];
+    int context, position;
+    int *token;
+    uint16_t *cache;
+    float *history, *state, *scratch;
+    float *x, *n, *r, *p, *q, *k, *v, *gate, *up, *out;
+};
+
+static void *device_bytes(size_t bytes) {
+    void *p;
+    HIP(hipMalloc(&p, bytes));
+    return p;
+}
+
+Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context) {
+    if (context < 1 || (uint32_t)context > gguf_u32(g, "qwen35.context_length"))
+        fail("Bonsai context is outside the checkpoint limit");
+    Bonsai *e = allocate(1, sizeof *e);
+    e->context = context;
+    HIP(hipInit(0));
+    HIP(hipModuleLoad(&e->module, kernels));
+#define GET(name) HIP(hipModuleGetFunction(&e->kernels[K_##name], e->module, #name));
+    BONSAI_KERNELS(GET)
+#undef GET
+    e->weights = bonsai_weights_open(g);
+    const size_t cache_bytes = (size_t)2 * context * full_layers * bonsai_kv_heads *
+        bonsai_head * sizeof *e->cache;
+    e->cache = device_bytes(cache_bytes);
+    const size_t history_bytes = (size_t)delta_layers * history_stride * sizeof(float);
+    const size_t state_bytes = (size_t)delta_layers * state_stride * sizeof(float);
+    e->history = device_bytes(history_bytes);
+    e->state = device_bytes(state_bytes);
+    HIP(hipMemset(e->history, 0, history_bytes));
+    HIP(hipMemset(e->state, 0, state_bytes));
+    e->token = device_bytes(sizeof *e->token);
+    e->scratch = device_bytes((9 * bonsai_ffn + bonsai_vocab) * sizeof(float));
+    float **buffers[] = {&e->x, &e->n, &e->r, &e->p, &e->q, &e->k, &e->v, &e->gate, &e->up, &e->out};
+    for (size_t i = 0; i < sizeof buffers / sizeof *buffers; ++i)
+        *buffers[i] = e->scratch + i * bonsai_ffn;
+    fprintf(stderr, "Bonsai GPU weights %.0f MiB, FP16 KV %.0f MiB, recurrent state %.0f MiB, batch 1\n",
+            e->weights->bytes / 1048576.0, cache_bytes / 1048576.0,
+            (history_bytes + state_bytes) / 1048576.0);
+    return e;
+}
+
+#define GRID(n, b) (((n) + (b) - 1) / (b))
+#define LAUNCH(name, grid, block, ...) \
+    launch(e, K_##name, grid, block, (const void *[]){__VA_ARGS__})
+#define ELEMENTS(name, n, ...) LAUNCH(name, GRID(n, 128), 128, __VA_ARGS__)
+
+static void launch(Bonsai *e, int kernel, int grid, int block, const void **args) {
+    HIP(hipModuleLaunchKernel(e->kernels[kernel], grid, 1, 1, block, 1, 1, 0, nullptr, (void **)args, nullptr));
+}
+
+static void rotate(Bonsai *e, float *out, const float *x, const float *signs, int cols,
+                   bool inverse, bool grouped) {
+    int dim = bonsai_state, keys = bonsai_key_groups;
+    int repeats = grouped ? bonsai_value_heads / bonsai_key_groups : 1;
+    LAUNCH(bonsai_rotate, cols / bonsai_rotation_size, bonsai_rotation_threads,
+           &out, &x, &signs, &cols, &inverse, &dim, &keys, &repeats);
+}
+
+static void project(Bonsai *e, float *out, Matrix m, const float *x) {
+    int stride = 1;
+    const int *ids = nullptr;
+    const int lanes = m.type == 0 ? wave : quant_vector_lanes;
+    launch(e, m.type == 0 ? K_vector_0 : K_vector_143, GRID(m.rows, 128 / lanes), 128,
+           (const void *[]){&m, &x, &out, &ids, &stride});
+}
+
+static void normalize(Bonsai *e, float *out, const float *x, Matrix w, int heads) {
+    const float *weight = (const float *)w.data;
+    int groups = 1;
+    float epsilon = e->weights->epsilon, clip = 0;
+    const int *position = nullptr;
+    LAUNCH(norm, heads, 128, &out, &x, &weight, &w.cols, &groups, &epsilon, &clip, &position);
+}
+
+static void delta_step(Bonsai *e, const BonsaiLayer *layer, int index) {
+    project(e, e->p, layer->delta.qkv, e->r);
+    project(e, e->gate, layer->delta.z, e->r);
+    project(e, e->q, layer->delta.alpha, e->n);
+    project(e, e->k, layer->delta.beta, e->n);
+    float *history = e->history + (size_t)index * history_stride;
+    float *state = e->state + (size_t)index * state_stride;
+    ELEMENTS(bonsai_conv_step, bonsai_qkv, &e->p, &history, &layer->delta.conv.data);
+    LAUNCH(bonsai_delta, bonsai_value_heads, bonsai_state,
+           &e->v, &e->p, &e->gate, &e->q, &e->k, &layer->delta.a.data,
+           &layer->delta.dt.data, &layer->delta.norm.data, &state, &e->weights->epsilon);
+    rotate(e, e->r, e->v, e->weights->signs_value, bonsai_value, false, true);
+    project(e, e->p, layer->delta.out, e->r);
+}
+
+static void full_step(Bonsai *e, const BonsaiLayer *layer, int index) {
+    project(e, e->p, layer->full.q, e->r);
+    project(e, e->k, layer->full.k, e->r);
+    project(e, e->v, layer->full.v, e->r);
+    ELEMENTS(bonsai_split_q, bonsai_heads * bonsai_head, &e->q, &e->gate, &e->p);
+    normalize(e, e->q, e->q, layer->full.q_norm, bonsai_heads);
+    normalize(e, e->k, e->k, layer->full.k_norm, bonsai_kv_heads);
+    LAUNCH(bonsai_rope_text, bonsai_heads, bonsai_rope / 2, &e->q, &e->position, &e->weights->rope_base);
+    LAUNCH(bonsai_rope_text, bonsai_kv_heads, bonsai_rope / 2, &e->k, &e->position, &e->weights->rope_base);
+    size_t span = (size_t)e->context * bonsai_kv_heads * bonsai_head;
+    uint16_t *k = e->cache + index * 2 * span, *v = k + span;
+    ELEMENTS(bonsai_kv_store, bonsai_kv_heads * bonsai_head, &k, &v, &e->k, &e->v, &e->position);
+    LAUNCH(bonsai_attention, bonsai_heads, bonsai_head, &e->p, &e->q, &e->gate, &k, &v, &e->position);
+    rotate(e, e->r, e->p, e->weights->signs_value, bonsai_value, false, false);
+    project(e, e->p, layer->full.out, e->r);
+}
+
+static void step(Bonsai *e, int token, float *logits) {
+    BonsaiWeights *w = e->weights;
+    HIP(hipMemcpy(e->token, &token, sizeof token, hipMemcpyHostToDevice));
+    ELEMENTS(bonsai_embedding, bonsai_width, &w->embedding, &e->token, &e->p);
+    rotate(e, e->x, e->p, w->signs_width, bonsai_width, true, false);
+    int full = 0, delta = 0;
+    for (int i = 0; i < bonsai_layers; ++i) {
+        const BonsaiLayer *layer = &w->layers[i];
+        normalize(e, e->n, e->x, layer->norm, 1);
+        rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false);
+        if ((i + 1) % bonsai_full_interval == 0) full_step(e, layer, full++);
+        else delta_step(e, layer, delta++);
+        ELEMENTS(bonsai_residual, bonsai_width, &e->x, &e->p);
+
+        normalize(e, e->n, e->x, layer->post_norm, 1);
+        rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false);
+        project(e, e->gate, layer->gate, e->r);
+        project(e, e->up, layer->up, e->r);
+        ELEMENTS(bonsai_swiglu, bonsai_ffn, &e->gate, &e->up);
+        rotate(e, e->r, e->gate, w->signs_ffn, bonsai_ffn, false, false);
+        project(e, e->p, layer->down, e->r);
+        ELEMENTS(bonsai_residual, bonsai_width, &e->x, &e->p);
+    }
+    ++e->position;
+    if (logits) {
+        normalize(e, e->n, e->x, w->norm, 1);
+        rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false);
+        project(e, e->out, w->output, e->r);
+        HIP(hipMemcpy(logits, e->out, bonsai_vocab * sizeof(float), hipMemcpyDeviceToHost));
+    }
+}
+
+void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
+    if (count < 1 || count > e->context - e->position) fail("Bonsai context exhausted");
+    for (int i = 0; i < count; ++i) {
+        if ((unsigned)tokens[i] >= bonsai_vocab) fail("Invalid Bonsai token %d", tokens[i]);
+        step(e, tokens[i], i + 1 == count ? logits : nullptr);
+    }
+    if (!logits) HIP(hipDeviceSynchronize());
+}
+
+int bonsai_position(const Bonsai *e) { return e->position; }
+
+void bonsai_close(Bonsai *e) {
+    HIP(hipFree(e->scratch));
+    HIP(hipFree(e->token));
+    HIP(hipFree(e->state));
+    HIP(hipFree(e->history));
+    HIP(hipFree(e->cache));
+    bonsai_weights_close(e->weights);
+    HIP(hipModuleUnload(e->module));
+    free(e);
+}

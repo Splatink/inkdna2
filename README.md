@@ -63,3 +63,19 @@ See [engine internals](docs/architecture.md) for model execution, memory placeme
 ## License
 
 InkDNA2 is licensed under [GNU GPL version 3 only](LICENSE). The ggml codebook constants retain their [MIT notice](LICENSE.ggml).
+
+## Bonsai 2.5 text
+
+```sh
+./build.sh
+./run.sh bonsai -p 'Explain how DNS caching works.' -n 64
+```
+
+The `bonsai` preset selects
+`~/.models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` and starts with a
+4,096-token context. Use `--model` or `INK_MODEL` for an explicit path,
+`--context` to change capacity, and `--effort none` to disable thinking
+in the single-turn template. The current text baseline runs at batch 1
+with FP16 KV and plain autoregressive decoding. See
+[reference results](docs/bonsai-reference.md) for the fidelity and
+throughput measurements.

@@ -915,3 +915,117 @@ extern "C" __global__ void reorder_output(float *out, const float *packed, const
     out[(token * heads + head) * head_dim + feature] = packed[row * head_dim + feature] / denom[row];
 }
 #endif
+
+__device__ static float bonsai_sum(float x, float *partials) {
+    x = wave_sum(x);
+    if (threadIdx.x % wave == 0) partials[threadIdx.x / wave] = x;
+    __syncthreads();
+    float total = 0;
+    for (unsigned i = 0; i < blockDim.x / wave; ++i) total += partials[i];
+    __syncthreads();
+    return total;
+}
+
+extern "C" __global__ void bonsai_conv_step(float *x, float *history, const float *w) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= bonsai_qkv) return;
+    float current = x[i];
+    float sum = current * w[i * bonsai_conv + 3];
+    for (int j = 0; j < bonsai_conv - 1; ++j) {
+        sum = fmaf(history[j * bonsai_qkv + i], w[i * bonsai_conv + j], sum);
+        history[j * bonsai_qkv + i] = j == bonsai_conv - 2 ? current : history[(j + 1) * bonsai_qkv + i];
+    }
+    x[i] = sum * sigmoid(sum);
+}
+
+extern "C" __global__ void bonsai_delta(float *out, const float *x, const float *z,
+                                         const float *alpha, const float *beta, const float *a,
+                                         const float *dt, const float *weight, float *state, float eps) {
+    const int h = blockIdx.x, i = threadIdx.x;
+    const int group = h % bonsai_key_groups;
+    const int keys = bonsai_key_groups * bonsai_state;
+    __shared__ float q[bonsai_state], k[bonsai_state], partials[8];
+    float qi = x[group * bonsai_state + i], ki = x[keys + group * bonsai_state + i];
+    float qnorm = fmaxf(sqrtf(bonsai_sum(qi * qi, partials)), eps);
+    float knorm = fmaxf(sqrtf(bonsai_sum(ki * ki, partials)), eps);
+    q[i] = qi / qnorm;
+    k[i] = ki / knorm;
+    __syncthreads();
+
+    const float rate = alpha[h] + dt[h];
+    const float decay = expf(a[h] * (rate > 20.f ? rate : log1pf(expf(rate))));
+    float *s = state + h * bonsai_state * bonsai_state + i;
+    float prediction = 0;
+    for (int j = 0; j < bonsai_state; ++j)
+        prediction = fmaf(decay * s[j * bonsai_state], k[j], prediction);
+    const int col = h * bonsai_state + i;
+    const float correction = (x[2 * keys + col] - prediction) * sigmoid(beta[h]);
+    float result = 0;
+    for (int j = 0; j < bonsai_state; ++j) {
+        float next = fmaf(k[j], correction, decay * s[j * bonsai_state]);
+        s[j * bonsai_state] = next;
+        result = fmaf(next, q[j], result);
+    }
+    result *= rsqrtf((float)bonsai_state);
+    float rms = rsqrtf(bonsai_sum(result * result, partials) / bonsai_state + eps);
+    out[col] = result * rms * weight[i] * (z[col] * sigmoid(z[col]));
+}
+
+extern "C" __global__ void bonsai_split_q(float *q, float *gate, const float *packed) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= bonsai_heads * bonsai_head) return;
+    int source = i + i / bonsai_head * bonsai_head;
+    q[i] = packed[source];
+    gate[i] = packed[source + bonsai_head];
+}
+
+extern "C" __global__ void bonsai_rope_text(float *x, int position, float base) {
+    int i = threadIdx.x;
+    float *head = x + blockIdx.x * bonsai_head;
+    float angle = position * powf(base, -2.f * i / bonsai_rope);
+    float s, c;
+    sincosf(angle, &s, &c);
+    float a = head[i], b = head[i + bonsai_rope / 2];
+    head[i] = a * c - b * s;
+    head[i + bonsai_rope / 2] = a * s + b * c;
+}
+
+extern "C" __global__ void bonsai_kv_store(__half *k_cache, __half *v_cache, const float *k,
+                                           const float *v, int position) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int channels = bonsai_kv_heads * bonsai_head;
+    if (i >= channels) return;
+    size_t offset = (size_t)position * channels + i;
+    k_cache[offset] = __float2half_rn(k[i]);
+    v_cache[offset] = __float2half_rn(v[i]);
+}
+
+extern "C" __global__ void bonsai_attention(float *out, const float *q, const float *gate,
+                                             const __half *k, const __half *v, int position) {
+    int h = blockIdx.x, i = threadIdx.x;
+    const int kv = h / (bonsai_heads / bonsai_kv_heads);
+    float qi = q[h * bonsai_head + i];
+    __shared__ float partials[8];
+    float maximum = -INFINITY, denom = 0, result = 0;
+    for (int p = 0; p <= position; ++p) {
+        size_t at = ((size_t)p * bonsai_kv_heads + kv) * bonsai_head + i;
+        float score = bonsai_sum(qi * __half2float(k[at]), partials) / 16.f;
+        float next = fmaxf(maximum, score);
+        float previous = expf(maximum - next), current = expf(score - next);
+        denom = denom * previous + current;
+        result = result * previous + current * __half2float(v[at]);
+        maximum = next;
+    }
+    int col = h * bonsai_head + i;
+    out[col] = result / denom * sigmoid(gate[col]);
+}
+
+extern "C" __global__ void bonsai_swiglu(float *gate, const float *up) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < bonsai_ffn) gate[i] *= sigmoid(gate[i]) * up[i];
+}
+
+extern "C" __global__ void bonsai_residual(float *out, const float *update) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < bonsai_width) out[i] += update[i];
+}

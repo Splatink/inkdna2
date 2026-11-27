@@ -168,3 +168,30 @@ readback for selected rows across the trunk and both vocabulary
 matrices, and exact readback of all signs. Available VRAM dropped by
 6.14–6.15 GB across two probe runs. This measurement covers weight
 loading. KV, recurrent state, and inference scratch are still pending.
+
+## End-to-end text baseline
+
+```bash
+./build.sh
+./run.sh bonsai --context 512 --raw -p 'The capital of France is' \
+    --temperature 0 -n 8 --dump-logits "$out/inkdna2.bin"
+"$ref/llama-debug" -m "$model" -ngl 99 -t 8 -ctk f16 -ctv f16 \
+    "${text_args[@]}" --tensor-filter '^result_output$' --save-logits \
+    --logits-output-dir "$out" -n 1
+```
+
+The 64-layer GPU path produced ` Paris.` and stopped at the end token.
+All five highest-scoring next-token IDs matched both Prism builds.
+Across all 248,320 logits, the maximum and RMS absolute differences
+were 0.05945 and 0.01133 against the ROCm reference, and 0.06770 and
+0.01318 against the CPU reference. This comparison covers one prompt.
+
+At batch 1 with FP16 K and V, five prompt tokens from empty context
+averaged 16.21 tokens/s. Two decode evaluations starting after position
+5 averaged 15.54 tokens/s. The generation cap was eight. No late-context
+windows were measured.
+
+Repeating the InkDNA2 command with `--context 65536` allocated 4,096
+MiB of FP16 KV on the GPU and produced a byte-identical logit dump for
+the same five-token prompt. This verifies allocation capacity and
+short-prompt behavior at that setting. A filled-context run is pending.

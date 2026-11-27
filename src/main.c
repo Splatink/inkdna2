@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "bonsai.h"
 #include "tokenizer.h"
 
 #include <dirent.h>
@@ -17,13 +18,13 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, bonsai;
 } Options;
 
 static void usage(FILE *out) {
     fputs(
-        "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
-        "Usage: ./run.sh [64k|64k-low-scratch|64k-long|64k-fast] -p TEXT [options]\n"
+        "InkDNA2 · Inkling 2 Mini and Bonsai 2.5 on Radeon RX 6750 XT\n"
+        "Usage: ./run.sh [64k|64k-low-scratch|64k-long|64k-fast|bonsai] -p TEXT [options]\n"
         "       ./run.sh bench --prompt-tokens COUNT [options]\n"
         "       ./run.sh tokenize --raw -p TEXT\n\n"
         "  -p, --prompt TEXT       Text prompt\n"
@@ -99,6 +100,11 @@ static Options options(int argc, char **argv) {
         opt.blas_prefill = true;
         opt.batch = 4096;
         ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "bonsai")) {
+        opt.bonsai = true;
+        opt.context = 4096;
+        opt.batch = 1;
+        ++i;
     } else if (argc > 1 && !strcmp(argv[1], "bench")) {
         opt.benchmark = true;
         opt.raw = true;
@@ -147,7 +153,7 @@ static Options options(int argc, char **argv) {
     return opt;
 }
 
-static char *discover_model(void) {
+static char *discover_model(bool bonsai) {
     const char *home = getenv("HOME");
     if (!home || !*home) fail("HOME is unset. Pass --model PATH or set INK_MODEL");
     size_t length = strlen(home) + sizeof "/.models";
@@ -156,7 +162,8 @@ static char *discover_model(void) {
     DIR *dir = opendir(directory);
     if (!dir) fail("Cannot search %s for a model. Pass --model PATH or set INK_MODEL", directory);
 
-    const char preferred[] = "Inkling-2-Mini-UD-Q2_K_XL.gguf";
+    const char *preferred = bonsai ? "Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf" :
+        "Inkling-2-Mini-UD-Q2_K_XL.gguf";
     char *name = nullptr;
     int best = 0;
     bool ambiguous = false;
@@ -168,6 +175,7 @@ static char *discover_model(void) {
         if (fstatat(dirfd(dir), candidate, &info, 0) || !S_ISREG(info.st_mode)) continue;
         int rank = 1;
         if (!strcasecmp(candidate, preferred)) rank = 3;
+        else if (bonsai) continue;
         else if (strcasestr(candidate, "Inkling-2-Mini") && strcasestr(candidate, "Q2_K_XL")) rank = 2;
         if (rank == best) ambiguous = true;
         if (rank <= best) continue;
@@ -251,7 +259,7 @@ static void report(const char *phase, int start, int count, double elapsed) {
 
 int main(int argc, char **argv) {
     Options opt = options(argc, argv);
-    char *discovered = opt.model && *opt.model ? nullptr : discover_model();
+    char *discovered = opt.model && *opt.model ? nullptr : discover_model(opt.bonsai);
     Gguf g = gguf_open(discovered ? discovered : opt.model);
     free(discovered);
     Tokenizer *t = tokenizer_open(&g);
@@ -285,9 +293,14 @@ int main(int argc, char **argv) {
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
+        bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
+        if (is_bonsai && (opt.adaptive_kv || opt.blas_prefill || opt.profile || opt.record_experts))
+            fail("This Bonsai backend uses GPU FP16 KV and does not support Inkling-specific options");
+        if (is_bonsai) opt.batch = 1;
+        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context) : nullptr;
+        Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
-        int vocab = engine_vocab(e);
+        int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
         double start = seconds(), window_start = start;
         int window = 0;
@@ -297,7 +310,9 @@ int main(int argc, char **argv) {
             if (count > opt.batch) count = opt.batch;
             if (opt.benchmark && count > opt.report - (i - window)) count = opt.report - (i - window);
             bool last = i + count == (int)tokens.count;
-            engine_submit(e, tokens.data + i, count, last && need_logits ? logits : nullptr);
+            float *output = last && need_logits ? logits : nullptr;
+            if (is_bonsai) bonsai_submit(bonsai, tokens.data + i, count, output);
+            else engine_submit(e, tokens.data + i, count, output);
             i += count;
             if (opt.benchmark && (i - window >= opt.report || last)) {
                 double now = seconds();
@@ -310,11 +325,11 @@ int main(int argc, char **argv) {
         if (opt.dump) save_logits(opt.dump, logits, vocab);
         unsigned rng = opt.seed ? opt.seed : 1;
         double preparation = seconds();
-        if (engine_prepare_decode(e, opt.generate))
+        if (!is_bonsai && engine_prepare_decode(e, opt.generate))
             fprintf(stderr, "Decode placement setup %.3f s\n", seconds() - preparation);
         start = window_start = seconds();
         int decoded = 0, emitted = 0;
-        int prefill_end = engine_position(e);
+        int prefill_end = is_bonsai ? bonsai_position(bonsai) : engine_position(e);
         window = 0;
         for (; emitted < opt.generate; ++emitted) {
             int token = sample(logits, vocab, opt.temperature, &rng);
@@ -324,8 +339,9 @@ int main(int argc, char **argv) {
                 if (piece.size) fwrite(piece.data, 1, piece.size, stdout);
                 fflush(stdout);
             }
-            if (engine_position(e) >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate)) break;
-            engine_submit(e, &token, 1, logits);
+            if (prefill_end + decoded >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate)) break;
+            if (is_bonsai) bonsai_submit(bonsai, &token, 1, logits);
+            else engine_submit(e, &token, 1, logits);
             ++decoded;
             if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
                 double now = seconds();
@@ -337,7 +353,8 @@ int main(int argc, char **argv) {
         if (decoded) report("decode", prefill_end, decoded, seconds() - start);
         if (!opt.benchmark && opt.generate) putchar('\n');
         free(logits);
-        engine_close(e);
+        if (is_bonsai) bonsai_close(bonsai);
+        else engine_close(e);
     }
     if (opt.file || (!opt.prompt && !opt.benchmark)) free((char *)prompt.data);
     free(interactive);
