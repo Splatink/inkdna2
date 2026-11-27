@@ -569,3 +569,27 @@ Use the packed weight probe above with the additional argument
 one row from each of the 15 draft tensors. The probe took 0.14 s wall
 time while the original 64K benchmark was running. Draft execution
 and acceptance in InkDNA2 remain pending.
+
+## Embedded MTP draft block
+
+The standalone draft executor takes a GPU token embedding and hidden
+row, applies their separate RMS norms, and combines them with the
+checkpoint's Q4_0 projection. It runs the draft attention and SwiGLU
+block and returns the shared-head-normalized row on the GPU. Its KV
+cursor can rewind over rejected draft positions. The main decoder
+still needs to supply draft inputs, project draft logits, and verify
+and accept tokens.
+
+```bash
+./build.sh
+cc -std=c23 -O2 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_mtp.c src/bonsai.c src/gguf.c src/common.c \
+    -lamdhip64 -lm -o "$out/verify-bonsai-mtp"
+"$out/verify-bonsai-mtp" "$model" build/kernels.co
+```
+
+Using the installed draft weights and deterministic input rows, this
+probe confirmed that FP16 and Q4_0 draft cache modes reproduce all
+5,120 normalized features byte for byte after overwriting a rejected
+suffix. The probe ran alongside the original 64K benchmark and took
+under 0.2 s. Reference logit parity remains pending.

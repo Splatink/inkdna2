@@ -33,6 +33,13 @@ typedef struct {
 BonsaiMtpWeights *bonsai_mtp_weights_open(const Gguf *model);
 void bonsai_mtp_weights_close(BonsaiMtpWeights *weights);
 
+typedef struct BonsaiMtp BonsaiMtp;
+BonsaiMtp *bonsai_mtp_open(const Gguf *model, const char *kernels, int context, bool q4);
+// Input rows and the borrowed, normalized output row live on the GPU.
+const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position);
+void bonsai_mtp_rewind(BonsaiMtp *draft, int position);
+void bonsai_mtp_close(BonsaiMtp *draft);
+
 typedef struct Bonsai Bonsai;
 Bonsai *bonsai_open(const Gguf *model, const char *kernels, int context, int batch, bool q4, bool blas);
 void bonsai_submit(Bonsai *engine, const int *tokens, int count, float *logits);
