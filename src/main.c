@@ -14,13 +14,13 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill;
 } Options;
 
 static void usage(FILE *out) {
     fputs(
         "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
-        "Usage: ./run.sh [64k|64k-low-scratch] -p TEXT [options]\n"
+        "Usage: ./run.sh [64k|64k-low-scratch|64k-long] -p TEXT [options]\n"
         "       ./run.sh bench --prompt-tokens COUNT [options]\n"
         "       ./run.sh tokenize --raw -p TEXT\n\n"
         "  -p, --prompt TEXT       Text prompt\n"
@@ -33,6 +33,7 @@ static void usage(FILE *out) {
         "  --model PATH           Override the default GGUF\n"
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–2048)\n"
+        "  --blas-prefill         Use optional FP32 rocBLAS dense projections\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
         "  --expert-profile PATH  Use routing frequencies for expert residency with --gpu-kv\n"
@@ -87,6 +88,9 @@ static Options options(int argc, char **argv) {
     } else if (argc > 1 && !strcmp(argv[1], "64k-low-scratch")) {
         opt.batch = 128;
         ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "64k-long")) {
+        opt.adaptive_kv = true;
+        ++i;
     } else if (argc > 1 && !strcmp(argv[1], "bench")) {
         opt.benchmark = true;
         opt.raw = true;
@@ -120,6 +124,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--raw")) opt.raw = true;
         else if (IS("--gpu-kv")) opt.gpu_kv = true;
         else if (IS("--adaptive-kv")) opt.adaptive_kv = true;
+        else if (IS("--blas-prefill")) opt.blas_prefill = true;
         else if (IS("--expert-profile")) opt.profile = VALUE();
         else if (IS("--record-experts")) opt.record_experts = VALUE();
         else if (IS("--show-special")) opt.special = true;
@@ -229,7 +234,7 @@ int main(int argc, char **argv) {
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv,
+        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);

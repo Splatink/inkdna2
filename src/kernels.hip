@@ -377,6 +377,34 @@ extern "C" __global__ void combine(float *out, const float *expert_output, const
 }
 
 
+#if defined(INK_ROCBLAS)
+__device__ __forceinline__ void unpack_matrix(int type, Matrix m, float *out) {
+    int row = blockIdx.x;
+    const uint8_t *packed = matrix_row(m, 0, row, 0);
+    float *result = out + (size_t)row * m.cols;
+    for (int i = threadIdx.x * 8; i < m.cols; i += blockDim.x * 8)
+        decode_octet(type, packed, i, result + i);
+}
+
+#define UNPACK(T) \
+extern "C" __global__ void unpack_##T(Matrix m, float *out) { unpack_matrix(T, m, out); }
+UNPACK(8)
+UNPACK(12)
+UNPACK(13)
+UNPACK(14)
+UNPACK(16)
+UNPACK(17)
+UNPACK(18)
+UNPACK(19)
+UNPACK(22)
+UNPACK(23)
+UNPACK(30)
+UNPACK(39)
+UNPACK(40)
+UNPACK(42)
+#undef UNPACK
+#endif
+
 #define MATRIX_KERNELS(T) \
 extern "C" __global__ void vector_##T(Matrix m, const float *x, float *y, const int *ids, int stride) { \
     matvec_impl(T, false, m, x, y, ids, stride); \

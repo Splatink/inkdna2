@@ -2,6 +2,9 @@
 #include "kernel_types.h"
 
 #include <hip/hip_runtime_api.h>
+#ifdef INK_ROCBLAS
+#include <rocblas/rocblas.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +16,7 @@ enum {
     PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SCORES,
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
 };
-enum { profile_marks = 400, attention_batch = 32 };
+enum { profile_marks = 400, attention_batch = 32, dense_unpack_limit = 3072 * 2304 };
 typedef struct {
     hipEvent_t event[profile_marks];
     unsigned label[profile_marks], used, batches[2];
@@ -50,6 +53,11 @@ struct Engine {
     int capacity, max_batch, vocab, next_pos, n;
     hipStream_t stream;
     hipModule_t module;
+#ifdef INK_ROCBLAS
+    rocblas_handle blas;
+    hipFunction_t unpack[43];
+    float *dequant;
+#endif
     unsigned *expert_usage;
     const char *record_experts, *expert_profile;
     bool adaptive_kv;
@@ -85,6 +93,13 @@ struct Engine {
 static void hip_check(hipError_t error, const char *operation) {
     if (error != hipSuccess) fail("%s: %s", operation, hipGetErrorString(error));
 }
+
+#ifdef INK_ROCBLAS
+static void blas_check(rocblas_status status, const char *call) {
+    if (status != rocblas_status_success) fail("%s: rocBLAS status %d", call, (int)status);
+}
+#define BLAS(call) blas_check((call), #call)
+#endif
 
 #define HIP(call) hip_check((call), #call)
 static void mark(Engine *e, unsigned label) {
@@ -174,6 +189,15 @@ static void prepare_kernels(Engine *e, const char *path) {
     KERNELS(ENTRY)
 #undef ENTRY
     const int types[] = {0,8,12,13,14,16,17,18,19,22,23,30,39,40,42};
+#ifdef INK_ROCBLAS
+    if (e->blas) {
+        for (unsigned i = 1; i < sizeof types / sizeof *types; ++i) {
+            char name[32];
+            snprintf(name, sizeof name, "unpack_%d", types[i]);
+            get_kernel(e, &e->unpack[types[i]], name);
+        }
+    }
+#endif
     const char *prefix[] = {"vector", "expert_vector", "tiled", "expert_tiled"};
     for (unsigned family = 0; family < 4; ++family) {
         for (unsigned i = 0; i < sizeof types / sizeof *types; ++i) {
@@ -188,6 +212,22 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
     const int *ids = routed ? e->ids : nullptr;
     const int *counts = routed ? e->counts : nullptr;
     const int *pairs = routed ? e->pairs : nullptr;
+#ifdef INK_ROCBLAS
+    size_t matrix_values = (size_t)m.rows * m.cols;
+    if (e->blas && n >= 128 && !routed && !m.scales &&
+        matrix_values >= 1024 * 1024 && matrix_values <= dense_unpack_limit) {
+        const float *dense = (const float *)m.data;
+        if (m.type != 0) {
+            void *args[] = {&m, &e->dequant};
+            launch(e, e->unpack[m.type], "unpack", m.rows, 1, 1, 128, 1, args);
+            dense = e->dequant;
+        }
+        const float one = 1.f, zero = 0.f;
+        BLAS(rocblas_sgemm(e->blas, rocblas_operation_transpose, rocblas_operation_none,
+                          m.rows, n, m.cols, &one, dense, m.cols, in, m.cols, &zero, out, m.rows));
+        return;
+    }
+#endif
     if (routed && e->weight_stage && m.mapped_weights) {
         size_t per_expert = (size_t)m.rows * m.stride;
         if (n == 1 && per_expert % 16 == 0 && selected * per_expert <= e->weight_stage_bytes) {
@@ -809,7 +849,7 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
     ELEMENTS(add, elements, &cur, &retained, &after_ffn, &elements);
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv,
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv, bool blas_prefill,
                     const char *profile, const char *record_experts) {
     if (context <= 0 || batch <= 0 || batch > 2048) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
@@ -832,6 +872,16 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         e->profile = allocate(1, sizeof *e->profile);
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->event[i]));
     }
+#ifdef INK_ROCBLAS
+    if (blas_prefill && batch >= 128) {
+        BLAS(rocblas_create_handle(&e->blas));
+        BLAS(rocblas_set_stream(e->blas, e->stream));
+        BLAS(rocblas_set_atomics_mode(e->blas, rocblas_atomics_not_allowed));
+        e->dequant = GPU(float, dense_unpack_limit);
+    }
+#else
+    if (blas_prefill) fail("--blas-prefill requires a build with INK_ROCBLAS=1");
+#endif
     prepare_kernels(e, kernels);
     if (!gpu_kv) upload_weights(e, false, nullptr);
     e->temporary.limit = (size_t)batch * 64000;
@@ -943,6 +993,9 @@ void engine_close(Engine *e) {
     if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
     HIP(hipHostFree(e->position_host));
     HIP(hipHostFree(e->logits_host));
+#ifdef INK_ROCBLAS
+    if (e->blas) BLAS(rocblas_destroy_handle(e->blas));
+#endif
     HIP(hipModuleUnload(e->module));
     HIP(hipStreamDestroy(e->stream));
     HIP(hipHostFree(e->embedding_data));

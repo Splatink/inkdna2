@@ -17,6 +17,8 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, fused SiTU and DPP reductions | 65,536 | 2,048 / 64 | 2,048 | 192.43 | 26.27 |
 | InkDNA2, grouped attention | 65,536 | 12,288 / 64 | 1,024 | 166.66 | 25.43 |
 | InkDNA2, adaptive placement with forced spill at 8,192 | 65,536 | 12,288 / 64 | 1,024 | 176.57 | 24.88 |
+| InkDNA2, head-major KV and adaptive placement | 65,536 | 65,408 / 128 | 1,024 | 133.21 | 19.79 |
+| InkDNA2, optional FP32 rocBLAS prefill | 65,536 | 2,048 / 64 | 1,024 | 220.92 | 26.21 |
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
@@ -26,13 +28,17 @@ The staged run filled all 65,536 positions with 65,408 prompt tokens and 128 dec
 
 Staging the active layer's host KV in VRAM once per prefill microbatch raised the 33,792–34,816 window from 64.62 to 106.66 tokens/s against the preceding direct-mapped run of the same prompt and batch. The direct-mapped run was stopped after measuring the spill-related drop.
 
+The adaptive run used the same text and step counts. Prefill windows went from 194.30 to 101.38 tokens/s. Rebalancing the cache and experts took 2.266 seconds after prefill. The four decode windows ranged from 19.74 to 19.84 tokens/s. See [rdna2-64k-adaptive.txt](results/rdna2-64k-adaptive.txt).
+
+An isolated full-attention probe using synthetic FP32 inputs measured 1.414 ms per layer for one query at 65,536 positions with grouped decode and 1.441 ms with separate query heads. With 32 queries, the prefill tile took 16.964 ms per layer against 23.709 ms for separate query heads.
+
 ## Measurement method
 
 Bench mode repeats or truncates an input token stream to the requested prompt length. It times prompt processing from the first submitted batch through the last prompt logits when generation is requested. Decode counts completed model steps, including logits transfer and sampling overhead. Bench mode continues through end-of-generation tokens to measure the requested number of steps. Model load and tokenizer startup are outside both intervals. `--report-every` sets prefill windows, and `--decode-report-every` sets decode windows.
 
 ```sh
 ./run.sh bench --prompt-tokens 1024 --batch 1024 -n 64
-./run.sh bench --file /usr/share/common-licenses/GPL-3 \
+./run.sh bench --adaptive-kv --file /usr/share/common-licenses/GPL-3 \
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
@@ -42,4 +48,4 @@ Save one run per log and use `./tests/check-bench.py PATH` to check window cover
 
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
-All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
