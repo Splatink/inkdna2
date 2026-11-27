@@ -29,10 +29,11 @@ int main(int argc, char **argv) {
            rows = bonsai_attention_rows, query_values = rows * bonsai_value };
     HIP(hipInit(0));
     hipModule_t module;
-    hipFunction_t single, four, merge, pack_q4, pack_f16;
+    hipFunction_t single, four, grouped, merge, pack_q4, pack_f16;
     HIP(hipModuleLoad(&module, argv[1]));
     HIP(hipModuleGetFunction(&single, module, "bonsai_attention"));
     HIP(hipModuleGetFunction(&four, module, "bonsai_attention_four"));
+    HIP(hipModuleGetFunction(&grouped, module, "bonsai_attention_heads"));
     HIP(hipModuleGetFunction(&merge, module, "bonsai_attention_merge"));
     HIP(hipModuleGetFunction(&pack_q4, module, "bonsai_kv_store_q4"));
     HIP(hipModuleGetFunction(&pack_f16, module, "bonsai_kv_store"));
@@ -81,6 +82,20 @@ int main(int argc, char **argv) {
                 fail("Grouped attention differs from single-row attention at position %d", position);
             printf("%s at position %d: %d byte-identical output rows\n", q4 ? "Q4_0" : "FP16", position, rows);
         }
+        for (unsigned j = 0; j < sizeof starts / sizeof *starts; ++j) {
+            int position = starts[j], pitch = position / bonsai_attention_tile + 1;
+            void *work_args[] = {&parts, &query, &k, &v, &position, &pitch, &q4};
+            void *merge_args[] = {&out, &parts, &gate, &position, &pitch};
+            launch(single, bonsai_heads * pitch, 1, bonsai_head, work_args);
+            launch(merge, bonsai_heads, 1, bonsai_head, merge_args);
+            HIP(hipMemcpy(expected, out, bonsai_value * sizeof(float), hipMemcpyDeviceToHost));
+            launch(grouped, bonsai_heads / bonsai_attention_head_group * pitch, 1, bonsai_head, work_args);
+            launch(merge, bonsai_heads, 1, bonsai_head, merge_args);
+            HIP(hipMemcpy(row, out, bonsai_value * sizeof(float), hipMemcpyDeviceToHost));
+            if (memcmp(expected, row, bonsai_value * sizeof(float)))
+                fail("Grouped query heads differ from individual heads at position %d", position);
+            printf("%s at position %d: %d byte-identical query heads\n", q4 ? "Q4_0" : "FP16", position, bonsai_heads);
+        }
         if (argc == 3) {
             hipEvent_t start, end;
             HIP(hipEventCreate(&start));
@@ -96,6 +111,19 @@ int main(int argc, char **argv) {
                 float ms;
                 HIP(hipEventElapsedTime(&ms, start, end));
                 printf("%s %s %.4f ms per launch\n", q4 ? "Q4_0" : "FP16", pass ? "shared" : "baseline", ms / 10);
+            }
+            pitch = position / bonsai_attention_tile + 1;
+            for (int pass = 0; pass < 2; ++pass) {
+                int heads = pass ? bonsai_heads / bonsai_attention_head_group : bonsai_heads;
+                HIP(hipEventRecord(start, nullptr));
+                for (int n = 0; n < 10; ++n)
+                    launch(pass ? grouped : single, heads * pitch, 1, bonsai_head, args);
+                HIP(hipEventRecord(end, nullptr));
+                HIP(hipEventSynchronize(end));
+                float ms;
+                HIP(hipEventElapsedTime(&ms, start, end));
+                printf("%s %s query heads %.4f ms per launch\n", q4 ? "Q4_0" : "FP16",
+                       pass ? "grouped" : "individual", ms / 10);
             }
             HIP(hipEventDestroy(end));
             HIP(hipEventDestroy(start));

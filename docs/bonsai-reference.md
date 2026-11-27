@@ -539,3 +539,18 @@ These are kernel-only measurements taken while the earlier 64K
 benchmark was running. The probe overlapped the benchmark after its
 28,672-position report. End-to-end throughput for this kernel is
 pending an independent run.
+
+## Sharing KV across decode heads
+
+For a single query row with at least eight tiles, the attention
+kernel processes three query heads of the same KV group together.
+This shares each decoded key and value within the workgroup.
+The same probe above now checks the decode kernel as well. All 24
+heads were byte-identical to individual-head attention at cache
+positions 62, 511, and 8,188 in both FP16 and Q4_0.
+
+At position 8,188, the ten-launch decode probe measured 1.12 ms per
+FP16 launch before and 0.46 ms with grouped heads. Q4_0 measured
+1.05 ms before and 0.44 ms with grouped heads. These are kernel-only
+measurements while the original 64K benchmark was live. Whole-model
+decode throughput remains to be measured independently.
