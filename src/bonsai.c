@@ -190,8 +190,20 @@ enum {
     state_stride = bonsai_value_heads * bonsai_state * bonsai_state,
 };
 
+enum {
+    profile_embedding, profile_projection, profile_delta, profile_attention,
+    profile_ffn, profile_logits, profile_count,
+    profile_marks = 4 * bonsai_layers + 3
+};
+
+typedef struct {
+    hipEvent_t events[profile_marks];
+    unsigned labels[profile_marks], used;
+} BonsaiProfile;
+
 struct Bonsai {
     BonsaiWeights *weights;
+    BonsaiProfile *profile;
     hipModule_t module;
     hipFunction_t kernels[kernel_count];
     int context, position, batch;
@@ -224,6 +236,10 @@ Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, 
     BONSAI_KERNELS(GET)
 #undef GET
     e->weights = bonsai_weights_open(g);
+    if (getenv("INK_PROFILE")) {
+        e->profile = allocate(1, sizeof *e->profile);
+        for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->events[i]));
+    }
     const size_t head_bytes = q4 ? bonsai_head / 32 * 18 : bonsai_head * sizeof(uint16_t);
     e->cache_span = (size_t)context * bonsai_kv_heads * head_bytes;
     const size_t cache_bytes = 2 * full_layers * e->cache_span;
@@ -289,17 +305,44 @@ static void normalize(Bonsai *e, float *out, const float *x, Matrix w, int heads
     LAUNCH(norm, heads * count, 128, &out, &x, &weight, &w.cols, &groups, &epsilon, &clip, &position);
 }
 
+static void mark(Bonsai *e, unsigned label) {
+    BonsaiProfile *p = e->profile;
+    if (!p) return;
+    if (p->used == profile_marks) fail("Bonsai profile mark capacity exceeded");
+    p->labels[p->used] = label;
+    HIP(hipEventRecord(p->events[p->used++], nullptr));
+}
+
+static void report_profile(Bonsai *e, int count) {
+    BonsaiProfile *p = e->profile;
+    if (!p) return;
+    static const char *const names[] = {"embedding", "attention-projections", "delta", "kv-attention", "ffn", "logits"};
+    double totals[profile_count] = {};
+    for (unsigned i = 1; i < p->used; ++i) {
+        float ms;
+        HIP(hipEventElapsedTime(&ms, p->events[i - 1], p->events[i]));
+        totals[p->labels[i]] += ms;
+    }
+    fprintf(stderr, "Bonsai profile [%d,%d) (%d tokens), GPU timeline ms",
+            e->position - count, e->position, count);
+    for (unsigned i = 0; i < profile_count; ++i) fprintf(stderr, " %s=%.3f", names[i], totals[i]);
+    fputc('\n', stderr);
+    p->used = 0;
+}
+
 static void delta_step(Bonsai *e, const BonsaiLayer *layer, int index, int count) {
     project(e, e->p, layer->delta.qkv, e->r, count);
     project(e, e->gate, layer->delta.z, e->r, count);
     project(e, e->q, layer->delta.alpha, e->n, count);
     project(e, e->k, layer->delta.beta, e->n, count);
+    mark(e, profile_projection);
     float *history = e->history + (size_t)index * history_stride;
     float *state = e->state + (size_t)index * state_stride;
     ELEMENTS(bonsai_conv_step, bonsai_qkv, &e->p, &history, &layer->delta.conv.data, &count);
     LAUNCH(bonsai_delta, bonsai_value_heads, bonsai_state,
            &e->v, &e->p, &e->gate, &e->q, &e->k, &layer->delta.a.data,
            &layer->delta.dt.data, &layer->delta.norm.data, &state, &e->weights->epsilon, &count);
+    mark(e, profile_delta);
     rotate(e, e->r, e->v, e->weights->signs_value, bonsai_value, false, true, count);
     project(e, e->p, layer->delta.out, e->r, count);
 }
@@ -313,6 +356,7 @@ static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count)
     normalize(e, e->k, e->k, layer->full.k_norm, bonsai_kv_heads, count);
     ROWS(bonsai_rope_text, bonsai_heads, count, bonsai_rope / 2, &e->q, &e->position, &e->weights->rope_base);
     ROWS(bonsai_rope_text, bonsai_kv_heads, count, bonsai_rope / 2, &e->k, &e->position, &e->weights->rope_base);
+    mark(e, profile_projection);
     uint8_t *k = e->cache + index * 2 * e->cache_span, *v = k + e->cache_span;
     for (int token = 0; token < count; ++token) {
         int position = e->position + token;
@@ -330,6 +374,7 @@ static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count)
                &e->attention_parts, &q, &k, &v, &position, &e->q4);
         LAUNCH(bonsai_attention_merge, bonsai_heads, bonsai_head, &out, &e->attention_parts, &gate, &tiles);
     }
+    mark(e, profile_attention);
     rotate(e, e->r, e->p, e->weights->signs_value, bonsai_value, false, false, count);
     project(e, e->p, layer->full.out, e->r, count);
 }
@@ -341,8 +386,10 @@ void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
         if ((unsigned)tokens[i] >= bonsai_vocab) fail("Invalid Bonsai token %d", tokens[i]);
     BonsaiWeights *w = e->weights;
     HIP(hipMemcpy(e->token, tokens, count * sizeof *tokens, hipMemcpyHostToDevice));
+    mark(e, profile_embedding);
     ROWS(bonsai_embedding, GRID(bonsai_width, 128), count, 128, &w->embedding, &e->token, &e->p);
     rotate(e, e->x, e->p, w->signs_width, bonsai_width, true, false, count);
+    mark(e, profile_embedding);
     int full = 0, delta = 0;
     for (int i = 0; i < bonsai_layers; ++i) {
         const BonsaiLayer *layer = &w->layers[i];
@@ -352,6 +399,7 @@ void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
         else delta_step(e, layer, delta++, count);
         ELEMENTS(bonsai_residual, count * bonsai_width, &e->x, &e->p, &count);
 
+        mark(e, profile_projection);
         normalize(e, e->n, e->x, layer->post_norm, 1, count);
         rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false, count);
         project(e, e->gate, layer->gate, e->r, count);
@@ -360,21 +408,28 @@ void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
         rotate(e, e->r, e->gate, w->signs_ffn, bonsai_ffn, false, false, count);
         project(e, e->p, layer->down, e->r, count);
         ELEMENTS(bonsai_residual, count * bonsai_width, &e->x, &e->p, &count);
+        mark(e, profile_ffn);
     }
     e->position += count;
     if (logits) {
         normalize(e, e->n, e->x + (size_t)(count - 1) * bonsai_width, w->norm, 1, 1);
         rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false, 1);
         project(e, e->out, w->output, e->r, 1);
+        mark(e, profile_logits);
         HIP(hipMemcpy(logits, e->out, bonsai_vocab * sizeof(float), hipMemcpyDeviceToHost));
     } else {
         HIP(hipDeviceSynchronize());
     }
+    report_profile(e, count);
 }
 
 int bonsai_position(const Bonsai *e) { return e->position; }
 
 void bonsai_close(Bonsai *e) {
+    if (e->profile) {
+        for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->events[i]));
+        free(e->profile);
+    }
     HIP(hipFree(e->scratch));
     HIP(hipFree(e->token));
     HIP(hipFree(e->state));

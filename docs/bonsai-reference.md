@@ -296,3 +296,27 @@ packed byte across trit planes gave 7.93 decode tokens/s. Applying the
 eight-weight unpacking change to the existing decode kernel gave
 9.82 decode tokens/s. Both used eight decode evaluations after the
 256-token prompt.
+
+## GPU timeline profile
+
+Prefix the 256-token benchmark above with `INK_PROFILE=1` to record
+GPU event durations for each submission. These durations can include
+launch gaps. Use the unprofiled run for throughput comparisons.
+
+| Submission | Embedding ms | Attention projections ms | Conv and DeltaNet ms | KV and attention ms | FFN ms | Logits ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prompt [0,64) | 0.034 | 698.883 | 24.795 | 21.454 | 1214.518 | 0 |
+| Prompt [192,256) | 0.026 | 699.524 | 24.806 | 37.871 | 1214.901 | 2.400 |
+| Decode [256,264), per-token mean | 0.017 | 22.886 | 1.614 | 0.812 | 38.385 | 2.446 |
+
+The run used Q4_0 K and V, prompt batch 64, and decode batch 1.
+The FFN and attention projection intervals account for about 97% of
+the final prompt submission. The profile leaves the 83-token Q4_0 run's
+logits and greedy output byte-identical.
+
+Keeping each DeltaNet state column in registers across the batch reduced
+throughput in an unprofiled trial. On the 256-token workload, the new
+kernel averaged 31.51 prompt tokens/s and 15.05 decode tokens/s over
+eight evaluations, versus 32.45 and 15.35 for the existing kernel.
+The register variant was discarded. These measurements describe short
+context. KV attention grows as more positions are filled.
