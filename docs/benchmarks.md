@@ -12,8 +12,15 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, scratch reuse, graph replay disabled | 65,536 | 2,048 / 16 | 1,024 | 178.00 | 16.35 |
 | InkDNA2, octet GEMV | 65,536 | 2,048 / 64 | 1,024 | 182.83 | 26.04 |
 | InkDNA2, device-KV placement, early spill planner | 65,536 | 2,048 / 64 | 1,024 | 24.20 | 15.36 |
+| InkDNA2, staged FP32 KV across a full run | 65,536 | 65,408 / 128 | 1,024 | 108.48 | 2.92 |
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
+
+## Full context
+
+The staged run filled all 65,536 positions with 65,408 prompt tokens and 128 decode steps. Prefill went from 190.80 tokens/s in the first 1,024-token window to 75.83 tokens/s in the final 896-token window. Each final 32-token decode window measured 2.92 tokens/s. The four full-cache decode windows repeatedly read roughly 2.45 GiB of mapped KV over PCIe per step. The full run and window data are in [rdna2-64k-staged.txt](results/rdna2-64k-staged.txt).
+
+Staging the active layer's host KV in VRAM once per prefill microbatch raised the 33,792–34,816 window from 64.62 to 106.66 tokens/s against the preceding direct-mapped run of the same prompt and batch. The direct-mapped run was stopped after measuring the spill-related drop.
 
 ## Measurement method
 
