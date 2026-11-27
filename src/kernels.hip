@@ -410,8 +410,10 @@ MATRIX_KERNELS(42)
 __device__ static float *cache_row(Cache cache, int position, int head) {
     int item = position % cache.capacity;
     float *base = item < cache.resident ? cache.device : cache.tail;
-    int row = item < cache.resident ? item : item - cache.resident;
-    return base + (size_t)row * 2 * kv_width + head * 2 * head_dim;
+    bool in_vram = item < cache.resident;
+    int row = in_vram ? item : item - cache.resident;
+    int pitch = in_vram ? cache.resident : cache.tail_capacity;
+    return base + ((size_t)head * pitch + row) * 2 * head_dim;
 }
 
 extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start) {

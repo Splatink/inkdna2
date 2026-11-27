@@ -27,7 +27,7 @@ typedef struct {
 
 typedef struct {
     float *device, *tail;
-    int capacity, resident;
+    int capacity, resident, tail_capacity;
 } Cache;
 
 #endif

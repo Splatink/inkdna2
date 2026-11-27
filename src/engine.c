@@ -538,7 +538,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
         s->attn_history = s->v_history + 3 * kv_width;
         s->ffn_history = s->attn_history + 3 * width;
         if (physical_layer(slot) % 6 != 5) {
-            s->cache = (Cache){sliding, nullptr, sliding_capacity, sliding_capacity};
+            s->cache = (Cache){sliding, nullptr, sliding_capacity, sliding_capacity, 0};
             sliding += sliding_capacity * row_floats;
         }
     }
@@ -592,7 +592,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     float *host_raw = host_base;
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
-        e->sequence[slot].cache = (Cache){device, host, e->capacity, resident};
+        e->sequence[slot].cache = (Cache){device, host, e->capacity, resident, e->capacity - resident};
         e->sequence[slot].host_tail = host_raw;
         device += (size_t)resident * row_floats;
         if (host) {
@@ -682,12 +682,16 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     Cache attention_cache = s->cache;
     int tail_positions = e->next_pos + e->n - attention_cache.resident;
     if (e->n >= 8 && s->host_tail && e->kv_stage && tail_positions > 0) {
-        size_t bytes = (size_t)tail_positions * 2 * kv_width * sizeof(float);
-        if (bytes <= e->kv_stage_bytes) {
-            // The prior save_kv is ordered before this transfer. Reuse the
-            // staging buffer across visits after all attention queries finish.
-            HIP(hipMemcpyAsync(e->kv_stage, s->host_tail, bytes, hipMemcpyHostToDevice, e->stream));
+        size_t row = 2 * head_dim * sizeof(float);
+        size_t pitch = e->kv_stage_bytes / kv_heads;
+        size_t width_bytes = (size_t)tail_positions * row;
+        if (width_bytes <= pitch) {
+            // Stage the active positions from each KV head. Each head's keys
+            // and values remain contiguous for the attention kernels.
+            HIP(hipMemcpy2DAsync(e->kv_stage, pitch, s->host_tail, attention_cache.tail_capacity * row,
+                                 width_bytes, kv_heads, hipMemcpyHostToDevice, e->stream));
             attention_cache.tail = e->kv_stage;
+            attention_cache.tail_capacity = pitch / row;
         }
     }
     int window = l->sliding ? extent : 0;
@@ -882,15 +886,18 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     int device_rows = min_i(e->next_pos, resident);
     int host_rows = e->next_pos - device_rows;
     float *slot_storage = replacement;
+    const size_t head_row_bytes = 2 * head_dim * sizeof(float);
+    const size_t output_pitch = e->capacity * head_row_bytes;
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
         SequenceLayer *s = &e->sequence[slot];
-        HIP(hipMemcpyAsync(slot_storage, s->cache.device, device_rows * row_floats * sizeof(float),
-                           hipMemcpyDeviceToDevice, e->stream));
+        HIP(hipMemcpy2DAsync(slot_storage, output_pitch, s->cache.device, resident * head_row_bytes,
+                             device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice, e->stream));
         if (host_rows)
-            HIP(hipMemcpyAsync(slot_storage + device_rows * row_floats, s->host_tail,
-                               host_rows * row_floats * sizeof(float), hipMemcpyHostToDevice, e->stream));
-        s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity};
+            HIP(hipMemcpy2DAsync(slot_storage + device_rows * 2 * head_dim, output_pitch,
+                                 s->host_tail, s->cache.tail_capacity * head_row_bytes,
+                                 host_rows * head_row_bytes, kv_heads, hipMemcpyHostToDevice, e->stream));
+        s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity, 0};
         s->host_tail = nullptr;
         slot_storage += limit_per_visit;
     }
