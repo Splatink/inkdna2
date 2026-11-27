@@ -504,6 +504,7 @@ extern "C" __global__ void expert_tiled_##T(Matrix m, const float *x, float *y, 
 }
 
 MATRIX_KERNELS(0)
+MATRIX_KERNELS(2)
 MATRIX_KERNELS(8)
 MATRIX_KERNELS(12)
 MATRIX_KERNELS(13)
@@ -518,6 +519,15 @@ MATRIX_KERNELS(30)
 MATRIX_KERNELS(39)
 MATRIX_KERNELS(40)
 MATRIX_KERNELS(42)
+MATRIX_KERNELS(143)
+
+extern "C" __global__ void bonsai_embedding(Matrix table, const int *tokens, float *out) {
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    if (column >= table.cols) return;
+    const int item = blockIdx.y;
+    const uint8_t *row = table.data + (size_t)tokens[item] * table.stride;
+    out[(size_t)item * table.cols + column] = decode(143, row, column);
+}
 
 __device__ static float *cache_row(Cache cache, int position, int head) {
     int item = position % cache.capacity;

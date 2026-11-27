@@ -131,3 +131,18 @@ The check compares token IDs with PrismML for plain and multilingual
 raw text, as well as both single-turn template variants. The
 multilingual case includes combining marks, digits, punctuation, and
 mixed whitespace.
+
+## Packed projection and embedding kernels
+
+```bash
+./build.sh
+INK_MODEL="$model" ./tests/verify-quant.sh build/kernels.co
+```
+
+With the Prism reference environment from the packed weight check,
+this also tests the engine's wave32 matrix-vector and tiled matrix
+kernels against double-precision dot products of reference-decoded
+weights. Each test uses three activation rows and 128 sampled matrix
+rows. The maximum absolute error across the PTQ1_0 and Q4_0 projection
+cases was 4.29e-6. The GPU embedding gather matched all 15,360 sampled
+values bit for bit before the inverse rotation.

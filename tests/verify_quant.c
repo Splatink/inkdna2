@@ -1,4 +1,5 @@
 #include "gguf.h"
+#include "kernel_types.h"
 
 #include <ggml.h>
 #include <hip/hip_runtime_api.h>
@@ -12,12 +13,74 @@
     if (status != hipSuccess) fail("%s: %s", #call, hipGetErrorString(status)); \
 } while (0)
 
+static void verify_projections(hipModule_t module, const uint8_t *packed, const float *weights,
+                               int type, int rows, int cols, int stride) {
+    enum { batch = 3 };
+    Matrix matrix = {.data = packed, .cols = cols, .rows = rows, .type = type, .stride = stride};
+    size_t input_bytes = (size_t)batch * cols * sizeof(float);
+    size_t output_bytes = (size_t)batch * rows * sizeof(float);
+    float *input = allocate(input_bytes, 1);
+    float *output = allocate(output_bytes, 1);
+    for (int i = 0; i < batch * cols; ++i)
+        input[i] = sinf(i * 0.03125f);
+    float *x, *y;
+    HIP(hipMalloc((void **)&x, input_bytes));
+    HIP(hipMalloc((void **)&y, input_bytes > output_bytes ? input_bytes : output_bytes));
+    HIP(hipMemcpy(x, input, input_bytes, hipMemcpyHostToDevice));
+    const int *ids = nullptr;
+    int input_stride = 1, count = batch;
+    for (int tiled = 0; tiled <= 1; ++tiled) {
+        char name[32];
+        snprintf(name, sizeof name, "%s_%d", tiled ? "tiled" : "vector", type);
+        hipFunction_t kernel;
+        HIP(hipModuleGetFunction(&kernel, module, name));
+        void *vector_args[] = {&matrix, &x, &y, &ids, &input_stride};
+        void *tiled_args[] = {&matrix, &x, &y, &count, &ids, &ids, &input_stride};
+        HIP(hipModuleLaunchKernel(kernel, tiled ? (rows + 31) / 32 : (rows + 7) / 8,
+                                  tiled ? 1 : batch, 1, tiled ? 64 : 128, 1, 1, 0,
+                                  nullptr, tiled ? tiled_args : vector_args, nullptr));
+        HIP(hipMemcpy(output, y, output_bytes, hipMemcpyDeviceToHost));
+        double max_error = 0;
+        for (int token = 0; token < batch; ++token)
+            for (int row = 0; row < rows; ++row) {
+                double expected = 0;
+                for (int i = 0; i < cols; ++i)
+                    expected += (double)input[token * cols + i] * weights[row * cols + i];
+                float actual = output[token * rows + row];
+                double error = fabs(expected - actual);
+                if (!isfinite(actual) || error > 5e-5 + fabs(expected) * 5e-5)
+                    fail("%s token %d row %d: expected %.9g, got %.9g", name, token, row, expected, actual);
+                max_error = fmax(max_error, error);
+            }
+        printf("%-8s %8d values  max absolute error %.9g\n", name, batch * rows, max_error);
+    }
+    if (type == 143) {
+        hipFunction_t kernel;
+        int tokens[] = {rows - 1, 0, rows / 2};
+        HIP(hipModuleGetFunction(&kernel, module, "bonsai_embedding"));
+        HIP(hipMemcpy(x, tokens, sizeof tokens, hipMemcpyHostToDevice));
+        void *args[] = {&matrix, &x, &y};
+        HIP(hipModuleLaunchKernel(kernel, (cols + 127) / 128, batch, 1, 128, 1, 1, 0, nullptr, args, nullptr));
+        HIP(hipMemcpy(input, y, input_bytes, hipMemcpyDeviceToHost));
+        for (int i = 0; i < batch; ++i)
+            if (memcmp(input + i * cols, weights + tokens[i] * cols, cols * sizeof(float)))
+                fail("PTQ1_0 embedding lookup differs from reference");
+        printf("bonsai_embedding %d values  exact match\n", batch * cols);
+    }
+    HIP(hipFree(y));
+    HIP(hipFree(x));
+    free(output);
+    free(input);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) fail("Usage: verify_quant MODEL PROBE_CODE_OBJECT");
+    if (argc != 3 && argc != 4) fail("Usage: verify_quant MODEL PROBE_CODE_OBJECT [ENGINE_CODE_OBJECT]");
     Gguf g = gguf_open(argv[1]);
     HIP(hipInit(0));
     hipModule_t module;
     HIP(hipModuleLoad(&module, argv[2]));
+    hipModule_t engine_module = nullptr;
+    if (argc == 4) HIP(hipModuleLoad(&engine_module, argv[3]));
     hipFunction_t fn;
     HIP(hipModuleGetFunction(&fn, module, "quant_probe"));
     bool checked[GGML_TYPE_COUNT] = {};
@@ -65,6 +128,8 @@ int main(int argc, char **argv) {
             max_error = fmax(max_error, delta);
         }
         printf("%-8s %8zu values  max absolute error %.9g\n", traits->type_name, elements, max_error);
+        if (engine_module && (type == 143 || type == 2))
+            verify_projections(engine_module, dev, ref, type, rows, cols, stride);
         HIP(hipFree(dev));
         HIP(hipFree(scalar_dev));
         HIP(hipFree(grouped_dev));
@@ -73,6 +138,7 @@ int main(int argc, char **argv) {
         free(scalar);
         free(grouped);
     }
+    if (engine_module) HIP(hipModuleUnload(engine_module));
     HIP(hipModuleUnload(module));
     gguf_close(&g);
 }

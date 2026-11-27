@@ -12,4 +12,4 @@ trap 'rm -rf -- "$tmp"' EXIT
 "${CC:-cc}" -std=c23 -O2 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra \
     -Isrc -I"$ref_include" tests/verify_quant.c src/gguf.c src/common.c \
     -L"$ref_lib" -Wl,-rpath,"$ref_lib" -lggml-base -lamdhip64 -lm -o "$tmp/verify"
-"$tmp/verify" "$model" "$tmp/probe.co"
+"$tmp/verify" "$model" "$tmp/probe.co" "$@"
