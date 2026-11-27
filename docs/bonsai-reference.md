@@ -1,0 +1,67 @@
+# Bonsai 2.5 reference smoke tests
+
+The external [PrismML llama.cpp fork](https://github.com/PrismML-Eng/llama.cpp)
+at build 12220, commit `41c86f7d6`, loaded the installed PTQ1_0 MTP GGUF
+and Q8_0 projector. These runs used eight CPU threads and FP16 K and V.
+The execution sandbox lacked ROCm device nodes.
+
+## Plain text
+
+The raw prompt `The capital of France is` tokenized to
+`760 6511 314 9338 369` with no BOS. The greedy continuation was
+` Paris.` followed by an end token. The plain completion run ignored the
+embedded MTP tensors.
+
+```bash
+ref=${PRISM_LLAMA_BIN:-"$HOME/Documents/llama-prism"}
+model="$HOME/.models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+projector="$HOME/.models/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
+out=$(mktemp -d)
+args=(-m "$model" -ngl 0 -t 8 -ctk f16 -ctv f16)
+text_args=(-c 512 -b 32 -ub 32 -p 'The capital of France is')
+"$ref/llama-completion" "${args[@]}" "${text_args[@]}" \
+    -no-cnv --temp 0 --seed 42 --verbose-prompt -n 8
+"$ref/llama-debug" "${args[@]}" "${text_args[@]}" \
+    --tensor-filter '^result_output$' --save-logits --logits-output-dir "$out" -n 1
+```
+
+The debug dump contained 248,320 FP32 logits. The highest five scores
+were 16.188133 (token 11751), 12.817332 (524), 12.235723 (303),
+11.814518 (1076), and 11.292599 (30).
+
+The completion run averaged 4.94 prompt tokens/s for five tokens from
+empty context and 3.77 tokens/s over two reference decode evaluations.
+Batch and microbatch limits were both 32. The generation cap was eight,
+and the run stopped at the first end token. These are short CPU smoke
+measurements.
+
+## Vision
+
+```bash
+python3 - "$out/red.png" <<'PY'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+header = struct.pack('>IIBBBBB', 224, 224, 8, 2, 0, 0, 0)
+pixels = (b'\x00' + b'\xff\x00\x00' * 224) * 224
+Path(sys.argv[1]).write_bytes(
+    b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) +
+    chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+)
+PY
+"$ref/llama-mtmd-cli" "${args[@]}" --mmproj "$projector" --no-mmproj-offload \
+    -c 1024 -b 128 -ub 128 --temp 0 --image "$out/red.png" \
+    -p 'What color is the image? Answer with just the color.' -n 8
+```
+
+The reference encoded 49 image tokens and answered `Red` after an empty
+thinking block. It logged warnings about non-consecutive positions at the
+image and following text boundaries. Projector outputs and visual
+positions still need exact comparisons. The standalone speculative CLI
+required a separate draft model, and the server could not bind its socket
+in the sandbox. Embedded MTP verification is pending.
