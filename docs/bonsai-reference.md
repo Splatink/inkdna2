@@ -146,3 +146,25 @@ weights. Each test uses three activation rows and 128 sampled matrix
 rows. The maximum absolute error across the PTQ1_0 and Q4_0 projection
 cases was 4.29e-6. The GPU embedding gather matched all 15,360 sampled
 values bit for bit before the inverse rotation.
+
+## Packed text weight placement
+
+The C23 Bonsai loader validates the supplied checkpoint's text tensor
+shapes and types, rotation membership, and explicit sign vectors. The
+64-layer trunk, embedding, output projection, and signs occupy one
+5,982,834,688-byte device allocation. The MTP tensors and vision
+projector are outside this allocation.
+
+```bash
+out=$(mktemp -d)
+cc -std=c23 -O2 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_weights.c src/bonsai.c src/gguf.c src/common.c \
+    -lamdhip64 -o "$out/verify-bonsai-weights"
+"$out/verify-bonsai-weights" "$model"
+```
+
+The RX 6750 XT probe confirmed device pointer attributes, byte-exact
+readback for selected rows across the trunk and both vocabulary
+matrices, and exact readback of all signs. Available VRAM dropped by
+6.14–6.15 GB across two probe runs. This measurement covers weight
+loading. KV, recurrent state, and inference scratch are still pending.
