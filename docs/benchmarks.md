@@ -10,8 +10,10 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, grouped octet decode | 65,536 | 1,432 / 64 | 256 | 143.20 | 16.01 |
 | InkDNA2, scratch reuse and graph replay | 65,536 | 1,024 / 64 | 1,024 | 183.70 | 16.57 |
 | InkDNA2, scratch reuse, graph replay disabled | 65,536 | 2,048 / 16 | 1,024 | 178.00 | 16.35 |
+| InkDNA2, octet GEMV | 65,536 | 2,048 / 64 | 1,024 | 182.83 | 26.04 |
+| InkDNA2, device-KV placement, early spill planner | 65,536 | 2,048 / 64 | 1,024 | 24.20 | 15.36 |
 
-The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. The requested 500 and 25 tokens/s targets remain unmet by InkDNA2.
+The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
 ## Measurement method
 
@@ -23,10 +25,10 @@ Bench mode repeats or truncates an input token stream to the requested prompt le
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
-Use a clean GPU when measuring. `INK_PROFILE=1` adds GPU timing events and disables replay for attribution. Use ordinary bench mode for throughput numbers. `INK_GRAPH=0` disables replay for an A/B comparison.
+Save one run per log and use `./tests/check-bench.py PATH` to check window coverage and minimum rates. Use a clean GPU when measuring. `INK_PROFILE=1` adds GPU timing events and disables replay for attribution. Use ordinary bench mode for throughput numbers. `INK_GRAPH=0` disables replay for an A/B comparison.
 
 ## Quality checks
 
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
-These are narrow numerical checks. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
