@@ -16,7 +16,32 @@ __device__ inline float f16(const uint8_t *p) {
 
 __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
     if (Type == 0) return ((const float *)p)[i];
+    if (Type == 1) return f16(p + 2 * i);
     if (Type == 30) return __uint_as_float(unsigned(((const uint16_t *)p)[i]) << 16);
+    if (Type == 2) {
+        p += i / 32 * 18;
+        unsigned nibble = (p[2 + i % 16] >> (i % 32 / 16 * 4)) & 15;
+        return f16(p) * (int(nibble) - 8);
+    }
+    if (Type == 143) {
+        p += i / 128 * 28;
+        const float scale = f16(p + 26);
+        i %= 128;
+        // Five trit planes of width 16, five of width 8, then four of width 2.
+        unsigned width = 16;
+        if (i >= 120) {
+            p += 24;
+            i -= 120;
+            width = 2;
+        } else if (i >= 80) {
+            p += 16;
+            i -= 80;
+            width = 8;
+        }
+        const unsigned powers[] = {1, 3, 9, 27, 81};
+        unsigned code = (p[i % width] * powers[i / width]) & 255;
+        return scale * (int(code * 3 >> 8) - 1);
+    }
     if (Type == 8) {
         p += (i / 32) * 34;
         return f16(p) * int(((int8_t)p[2 + i % 32]));

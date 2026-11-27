@@ -65,3 +65,32 @@ image and following text boundaries. Projector outputs and visual
 positions still need exact comparisons. The standalone speculative CLI
 required a separate draft model, and the server could not bind its socket
 in the sandbox. Embedded MTP verification is pending.
+
+## Packed weight decoding on RDNA 2
+
+The wave32 HIP probe compared scalar and eight-value decoding against
+PrismML build 12220 using the installed GGUFs. It sampled up to 128
+evenly spaced rows of the first eligible tensor of each type.
+
+| File | Format | Values | Maximum absolute error |
+| --- | --- | ---: | ---: |
+| Text | PTQ1_0 | 655,360 | 0 |
+| Text | Q4_0 | 655,360 | 0 |
+| Text | FP32 | 245,760 | 0 |
+| Projector | Q8_0 | 147,456 | 0 |
+| Projector | FP16 | 550,912 | 0 |
+| Projector | FP32 | 2,048 | 0 |
+
+The original Inkling probe also passed for all 15 sampled formats.
+Use a Prism checkout for its GGML headers and the built Prism library
+for the reference implementation.
+
+```bash
+export INK_REF=/path/to/prism-llama.cpp
+export INK_REF_LIB="$ref"
+INK_MODEL="$model" ./tests/verify-quant.sh
+INK_MODEL="$projector" ./tests/verify-quant.sh
+```
+
+This check compares stored weights in their packed basis. Inference
+also needs the matching activation transforms and model graph.

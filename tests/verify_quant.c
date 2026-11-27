@@ -20,10 +20,12 @@ int main(int argc, char **argv) {
     HIP(hipModuleLoad(&module, argv[2]));
     hipFunction_t fn;
     HIP(hipModuleGetFunction(&fn, module, "quant_probe"));
-    bool checked[64] = {};
+    bool checked[GGML_TYPE_COUNT] = {};
     for (size_t i = 0; i < g.tensor_count; ++i) {
         const Tensor *t = &g.tensors[i];
-        if (t->rank < 2 || t->shape[0] % 8 || checked[t->type]) continue;
+        if (t->rank < 2 || t->shape[0] % 8) continue;
+        if (t->type >= GGML_TYPE_COUNT) fail("Reference lacks GGUF type %u", t->type);
+        if (checked[t->type]) continue;
         checked[t->type] = true;
         const struct ggml_type_traits *traits = ggml_get_type_traits(t->type);
         if (!traits || (!traits->to_float && t->type != 0)) fail("Reference lacks GGUF type %u", t->type);
