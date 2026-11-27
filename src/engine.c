@@ -8,6 +8,17 @@
 #include <string.h>
 
 typedef struct { float *base; size_t used, limit; } Arena;
+
+enum {
+    PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SCORES,
+    PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
+};
+enum { profile_marks = 400 };
+typedef struct {
+    hipEvent_t event[profile_marks];
+    unsigned label[profile_marks], used, batches[2];
+    double total[2][PROFILE_COUNT];
+} Profile;
 typedef struct { Matrix down, gain, forget; } Controller;
 typedef struct {
     bool sliding;
@@ -27,7 +38,7 @@ typedef struct {
 #define KERNELS(X) \
     X(embedding) X(norm) X(mix) X(control_input) X(control_output) X(convolve) X(save_history) \
     X(add) X(gate_attention) X(route) X(situ) X(combine) X(save_kv) X(relative_scores) \
-    X(attention_parts) X(attention_merge)
+    X(attention_parts) X(attention_prefill) X(attention_merge)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
 #undef ENTRY
@@ -38,11 +49,13 @@ struct Engine {
     int capacity, max_batch, vocab, next_pos, n;
     hipStream_t stream;
     hipModule_t module;
+    Profile *profile;
     hipFunction_t kernels[kernel_count], mat[4][43];
     struct { void *ptr; bool mapped; } allocations[80];
     size_t allocation_count;
     Arena temporary, persistent;
     const uint8_t **device;
+    const uint8_t *const **expert_data;
     Layer layers[24];
     SequenceLayer sequence[48];
     const float *embedding_norm, *output_norm, *output_query;
@@ -57,6 +70,27 @@ static void hip_check(hipError_t error, const char *operation) {
 }
 
 #define HIP(call) hip_check((call), #call)
+static void mark(Engine *e, unsigned label) {
+    Profile *p = e->profile;
+    if (!p) return;
+    if (p->used == profile_marks) fail("GPU profile mark capacity exceeded");
+    p->label[p->used] = label;
+    HIP(hipEventRecord(p->event[p->used++], e->stream));
+}
+
+static void finish_profile_batch(Engine *e, int count) {
+    Profile *p = e->profile;
+    if (!p) return;
+    unsigned single = count == 1;
+    for (unsigned i = 1; i < p->used; ++i) {
+        float ms;
+        HIP(hipEventElapsedTime(&ms, p->event[i - 1], p->event[i]));
+        p->total[single][p->label[i]] += ms;
+    }
+    ++p->batches[single];
+    p->used = 0;
+}
+
 #define ARG(type, value) (&(type){(value)})
 #define GRID(value, block) (((value) + (block) - 1) / (block))
 #define LAUNCH(name, gx, gy, gz, bx, by, ...) \
@@ -130,8 +164,8 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
         launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 4), routed ? selected : 1, 1, 128, 1, args);
     } else {
         void *args[] = {&m, &in, &out, &n, &counts, &pairs, &stride};
-        launch(e, e->mat[2 + routed][m.type], "matmul", GRID(m.rows, 16), GRID(n, 16),
-               routed ? experts : 1, 128, 1, args);
+        launch(e, e->mat[2 + routed][m.type], "matmul", GRID(m.rows, 32), routed ? 1 : GRID(n, 32),
+               routed ? experts : 1, 64, 1, args);
     }
 }
 
@@ -150,7 +184,8 @@ static Matrix matrix(Engine *e, const char *key, int cols, int rows, bool routed
     snprintf(scale, sizeof scale, "%.*s.scale", (int)strlen(key) - 7, key);
     return (Matrix){
         e->device[t - e->model->tensors], cols, rows, t->type, t->row_bytes,
-        gguf_find_tensor(e->model, scale) ? weights(e, scale, routed ? experts : 1) : nullptr
+        gguf_find_tensor(e->model, scale) ? weights(e, scale, routed ? experts : 1) : nullptr,
+        e->expert_data[t - e->model->tensors]
     };
 }
 
@@ -199,22 +234,79 @@ static size_t aligned_weight(const Tensor *t) {
     return (t->bytes + 255) & ~(size_t)255;
 }
 
-static void upload_weights(Engine *e) {
-    size_t bytes = 0;
-    for (size_t i = 0; i < e->model->tensor_count; ++i) {
+static int spill_priority(const Tensor *t) {
+    if (t->rank != 3 || t->shape[2] != experts || t->name.size < 7 ||
+        memcmp(t->name.data, "blk.", 4)) return -1;
+    const char *p = t->name.data + 4;
+    if (p[0] < '0' || p[0] > '9') return -1;
+    int layer = *p++ - '0';
+    if (*p >= '0' && *p <= '9') layer = layer * 10 + *p - '0';
+    return layer < 6 || layer >= 18 ? 0 : 1;
+}
+
+static void upload_weights(Engine *e, bool spill_experts) {
+    const size_t count = e->model->tensor_count;
+    uint8_t *host_counts = allocate(count, sizeof *host_counts);
+    size_t bytes = 0, host_bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
         if (t != e->embeddings) bytes += aligned_weight(t);
     }
+    if (spill_experts) {
+        size_t free, total;
+        HIP(hipMemGetInfo(&free, &total));
+        const size_t reserve = 448ul << 20;
+        size_t available = free > reserve ? free - reserve : 0;
+        for (int priority = 0; priority < 2 && bytes > available; ++priority) {
+            for (size_t i = 0; i < count && bytes > available; ++i) {
+                const Tensor *t = &e->model->tensors[i];
+                if (spill_priority(t) != priority) continue;
+                const size_t expert_bytes = t->bytes / experts;
+                size_t needed = GRID(bytes - available, expert_bytes);
+                if (needed > experts) needed = experts;
+                host_counts[i] = needed;
+                host_bytes += ((expert_bytes * needed + 255) & ~(size_t)255);
+                bytes -= aligned_weight(t) - ((expert_bytes * (experts - needed) + 255) & ~(size_t)255);
+            }
+        }
+        if (bytes > available) fail("Insufficient VRAM for dense weights with device KV");
+    }
+
     uint8_t *pool = GPU(uint8_t, bytes);
-    e->device = allocate(e->model->tensor_count, sizeof *e->device);
-    for (size_t i = 0; i < e->model->tensor_count; ++i) {
+    void *host_base = nullptr;
+    if (host_bytes) HIP(hipHostMalloc(&host_base, host_bytes, hipHostMallocMapped));
+    uint8_t *host_raw = host_base;
+    uint8_t *host_device = host_base ? keep_gpu(e, host_base, true) : nullptr;
+    e->device = allocate(count, sizeof *e->device);
+    e->expert_data = allocate(count, sizeof *e->expert_data);
+
+    for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
         if (t == e->embeddings) continue;
-        HIP(hipMemcpy(pool, t->data, t->bytes, hipMemcpyHostToDevice));
         e->device[i] = pool;
-        pool += aligned_weight(t);
+        size_t data_bytes = t->bytes;
+        int cold = host_counts[i];
+        if (cold) {
+            size_t per_expert = t->bytes / experts;
+            int hot = experts - cold;
+            data_bytes = per_expert * hot;
+            size_t cold_bytes = per_expert * cold;
+            memcpy(host_raw, t->data + data_bytes, cold_bytes);
+            const uint8_t *row_addresses[experts];
+            for (int j = 0; j < experts; ++j)
+                row_addresses[j] = j < hot ? pool + j * per_expert : host_device + (j - hot) * per_expert;
+            const uint8_t **table = GPU(const uint8_t *, experts);
+            HIP(hipMemcpy(table, row_addresses, sizeof row_addresses, hipMemcpyHostToDevice));
+            e->expert_data[i] = table;
+            size_t padded = (cold_bytes + 255) & ~(size_t)255;
+            host_raw += padded;
+            host_device += padded;
+        }
+        if (data_bytes) HIP(hipMemcpy(pool, t->data, data_bytes, hipMemcpyHostToDevice));
+        pool += (data_bytes + 255) & ~(size_t)255;
     }
-    fprintf(stderr, "Weights in VRAM %zu MiB\n", bytes >> 20);
+    free(host_counts);
+    fprintf(stderr, "Weights %zu MiB VRAM, %zu MiB mapped host\n", bytes >> 20, host_bytes >> 20);
 }
 
 static const float *layer_weights(Engine *e, int layer, const char *suffix, int size) {
@@ -289,7 +381,7 @@ static void prepare_layers(Engine *e) {
     e->output = matrix(e, "output.weight", width, e->embeddings->shape[1], false);
 }
 
-static void allocate_sequence(Engine *e) {
+static void allocate_sequence(Engine *e, bool require_full) {
     enum { row_floats = 2 * kv_width, histories = 3 * (2 * kv_width + 2 * width), full_count = 8 };
     float *history = GPU(float, 48 * histories);
     HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
@@ -301,7 +393,7 @@ static void allocate_sequence(Engine *e) {
         s->v_history = s->k_history + 3 * kv_width;
         s->attn_history = s->v_history + 3 * kv_width;
         s->ffn_history = s->attn_history + 3 * width;
-        if (e->layers[physical_layer(slot)].sliding) {
+        if (physical_layer(slot) % 6 != 5) {
             s->cache = (Cache){sliding, nullptr, sliding_capacity, sliding_capacity};
             sliding += sliding_capacity * row_floats;
         }
@@ -314,11 +406,12 @@ static void allocate_sequence(Engine *e) {
     const size_t bytes_per_position = full_count * row_floats * sizeof(float);
     const size_t reserve = 448ul << 20;
     const size_t usable = available > reserve ? available - reserve : 0;
-    int resident = min_i(e->capacity, usable / bytes_per_position);
+    int resident = require_full ? e->capacity : min_i(e->capacity, usable / bytes_per_position);
     void *raw = nullptr;
     while (resident > 0) {
         hipError_t error = hipMalloc(&raw, (size_t)resident * bytes_per_position);
         if (error == hipSuccess) break;
+        if (require_full) hip_check(error, "Full device KV allocation");
         if (error != hipErrorOutOfMemory) hip_check(error, "Full-attention KV allocation");
         (void)hipGetLastError();
         resident -= min_i(resident, 2048);
@@ -328,7 +421,7 @@ static void allocate_sequence(Engine *e) {
     size_t tail_rows = (size_t)(e->capacity - resident) * row_floats;
     float *host = tail_rows ? gpu_memory(e, tail_rows * full_count * sizeof(float), true) : nullptr;
     for (int slot = 0; slot < 48; ++slot) {
-        if (e->layers[physical_layer(slot)].sliding) continue;
+        if (physical_layer(slot) % 6 != 5) continue;
         e->sequence[slot].cache = (Cache){device, host, e->capacity, resident};
         device += (size_t)resident * row_floats;
         if (host) host += tail_rows;
@@ -391,6 +484,7 @@ static void control(Engine *e, float *x, const float *message, Controller c) {
 }
 
 static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *const input[3]) {
+    mark(e, PROFILE_MISC);
     float *q = multiply(e, l->q, input[0]);
     const float *raw_k = multiply(e, l->k, input[1]);
     const float *k_taps = l->sliding ? nullptr : multiply(e, l->k_dynamic, input[1]);
@@ -406,27 +500,38 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     normalize(e, k, k, nullptr, head_dim, kv_heads, 22.62741661f, -1);
     normalize(e, r, r, l->rel_clip, relative, heads, 8.f, pos);
     v = rms(e, v, nullptr, head_dim, kv_heads);
+    mark(e, PROFILE_ATTN_PROJECTIONS);
     LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1, &s->cache, &k, &v, &e->next_pos);
     LAUNCH(relative_scores, extent / 128, heads, e->n, 128, 1, &e->bias, &r, (void *)&l->rel_bias);
     int window = l->sliding ? extent : 0;
-    int keys = window ? min_i(window, e->next_pos + e->n) : e->next_pos + e->n;
+    int keys = window ? min_i(window + min_i(query_tile, e->n) - 1, e->next_pos + e->n) : e->next_pos + e->n;
     int splits = GRID(keys, span);
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
-    LAUNCH(attention_parts, heads, e->n, splits, wave, 1,
-           &e->partials, &s->cache, &q, &e->bias, &sink, &e->next_pos, &window);
+    if (e->n == 1) {
+        LAUNCH(attention_parts, heads, 1, splits, wave, 1,
+               &e->partials, &s->cache, &q, &e->bias, &sink, &e->next_pos, &window);
+    } else {
+        LAUNCH(attention_prefill, kv_heads, GRID(e->n, query_tile), splits, 128, 1,
+               &e->partials, &s->cache, &q, &e->bias, &sink, &e->next_pos, &window, &e->n);
+    }
     LAUNCH(attention_merge, e->n * heads, 1, 1, head_dim, 1, &result, &e->partials, &splits);
+    mark(e, PROFILE_ATTN_SCORES);
     const float *gate = multiply(e, l->gate, input[0]);
     ELEMENTS(gate_attention, values, &result, &gate, &values);
-    return convolution(e, multiply(e, l->o, result), l->attn_conv, nullptr, s->attn_history, width);
+    float *out = convolution(e, multiply(e, l->o, result), l->attn_conv, nullptr, s->attn_history, width);
+    mark(e, PROFILE_ATTN_OUTPUT);
+    return out;
 }
 
 static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x) {
+    mark(e, PROFILE_MISC);
     const float *input = rms(e, x, l->ffn_norm, width, 1);
     const float *router = multiply(e, l->router, input);
     if (e->n > 1) HIP(hipMemsetAsync(e->counts, 0, experts * sizeof(int), e->stream));
     LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias,
            &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n);
+    mark(e, PROFILE_ROUTING);
     int hidden_size = e->n * selected * inner;
     float *gate_up = TEMP(2 * hidden_size);
     project(e, l->up, input, gate_up, e->n, true, selected);
@@ -437,7 +542,9 @@ static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x
     int elements = e->n * width;
     float *out = TEMP(elements);
     ELEMENTS(combine, elements, &out, &down, &e->routing_weights, &elements);
-    return convolution(e, out, l->ffn_conv, nullptr, s->ffn_history, width);
+    out = convolution(e, out, l->ffn_conv, nullptr, s->ffn_history, width);
+    mark(e, PROFILE_EXPERTS);
+    return out;
 }
 
 static float *visit(Engine *e, int slot, float *cur, States *blocks, const States *bank) {
@@ -487,7 +594,7 @@ static float *visit(Engine *e, int slot, float *cur, States *blocks, const State
     return result;
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch) {
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv) {
     if (context <= 0 || batch <= 0 || batch > 256) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;
@@ -503,9 +610,12 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         fail("Expected a wave32 gfx1030-compatible GPU");
     fprintf(stderr, "GPU %s (%s)\n", prop.name, prop.gcnArchName);
     HIP(hipStreamCreateWithFlags(&e->stream, hipStreamNonBlocking));
+    if (getenv("INK_PROFILE")) {
+        e->profile = allocate(1, sizeof *e->profile);
+        for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->event[i]));
+    }
     prepare_kernels(e, kernels);
-    upload_weights(e);
-    prepare_layers(e);
+    if (!gpu_kv) upload_weights(e, false);
     e->temporary.limit = (size_t)batch * 180000;
     e->persistent.limit = (size_t)batch * width * 160;
     e->temporary.base = GPU(float, e->temporary.limit);
@@ -515,17 +625,32 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     size_t embedding_bytes = batch * e->embeddings->row_bytes;
     e->embedding_stage = GPU(uint8_t, embedding_bytes);
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
-    e->logits_gpu = GPU(float, e->output.rows);
+    e->logits_gpu = GPU(float, e->embeddings->shape[1]);
     e->ids = GPU(int, batch * selected);
     e->counts = GPU(int, experts);
     e->pairs = GPU(int, batch * experts);
     e->routing_weights = GPU(float, batch * selected);
-    allocate_sequence(e);
+    allocate_sequence(e, gpu_kv);
+    if (gpu_kv) upload_weights(e, true);
+    prepare_layers(e);
     return e;
 }
 
 void engine_close(Engine *e) {
     HIP(hipStreamSynchronize(e->stream));
+    if (e->profile) {
+        const char *labels[] = {"other", "QKVR projections/norms", "attention scores", "attention gate/output",
+                                "router", "expert projections/activation"};
+        for (int kind = 0; kind < 2; ++kind) {
+            unsigned batches = e->profile->batches[kind];
+            if (!batches) continue;
+            for (int i = 0; i < PROFILE_COUNT; ++i)
+                fprintf(stderr, "GPU profile %s, %s %.3f ms/batch\n", kind ? "single" : "prefill",
+                        labels[i], e->profile->total[kind][i] / batches);
+        }
+        for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->event[i]));
+        free(e->profile);
+    }
     HIP(hipModuleUnload(e->module));
     HIP(hipStreamDestroy(e->stream));
     HIP(hipHostFree(e->embedding_data));
@@ -533,6 +658,7 @@ void engine_close(Engine *e) {
         if (e->allocations[i - 1].mapped) HIP(hipHostFree(e->allocations[i - 1].ptr));
         else HIP(hipFree(e->allocations[i - 1].ptr));
     }
+    free(e->expert_data);
     free(e->device);
     free(e);
 }
@@ -551,6 +677,7 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
         if (tokens[i] < 0 || tokens[i] >= e->vocab) fail("Token outside model vocabulary");
         memcpy(e->embedding_data + i * stride, e->embeddings->data + tokens[i] * stride, stride);
     }
+    mark(e, PROFILE_MISC);
     HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice, e->stream));
     float *raw = TEMP(count * width);
     LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride);
@@ -583,7 +710,9 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
         project(e, e->output, rms(e, mixed, e->output_norm, width, 1), e->logits_gpu, 1, false, 1);
         HIP(hipMemcpyAsync(logits, e->logits_gpu, e->vocab * sizeof(float), hipMemcpyDeviceToHost, e->stream));
     }
+    mark(e, PROFILE_MISC);
     HIP(hipStreamSynchronize(e->stream));
+    finish_profile_batch(e, count);
     if (logits)
         for (int i = 0; i < e->vocab; ++i) logits[i] = 30.f * tanhf(logits[i] / 30.f);
     e->next_pos += count;

@@ -4,7 +4,7 @@
 
 typedef struct Engine Engine;
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch);
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv);
 void engine_close(Engine *e);
 int engine_position(const Engine *e);
 int engine_vocab(const Engine *e);

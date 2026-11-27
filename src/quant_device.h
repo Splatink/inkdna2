@@ -107,3 +107,63 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
     return 0;
 }
 
+
+// Decode one contiguous octet. Quantization metadata is shared within
+// each octet, so the matrix kernels load it once instead of once per lane.
+__device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int column, float *out) {
+    if (type == 8) {
+        const uint8_t *p = row + column / 32 * 34;
+        const float scale = f16(p);
+        p += 2 + column % 32;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = scale * (int8_t)p[j];
+    } else if (type == 42) {
+        const uint8_t *p = row + column / 64 * 18;
+        const unsigned packed = u16(p + 2 + column % 64 / 4);
+        const float scale = f16(p);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = scale * ((int)(packed >> (2 * j) & 3) - 1);
+    } else if (type == 19) {
+        const uint8_t *p = row + column / 256 * 50;
+        const int sub = column % 256 / 8;
+        const unsigned high = u16(p + 34 + sub / 4 * 2);
+        const uint64_t code = iq1s_grid[p[2 + sub] | (high >> (3 * (sub % 4)) & 7) << 8];
+        const float scale = f16(p) * (2 * ((high >> 12) & 7) + 1);
+        const float delta = high & 0x8000 ? -0.125f : 0.125f;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = scale * ((int8_t)(code >> (8 * j)) + delta);
+    } else if (type == 16 || type == 17 || type == 18 || type == 22) {
+        const int block_bytes = type == 16 ? 66 : type == 17 ? 74 : type == 18 ? 98 : 82;
+        const uint8_t *p = row + column / 256 * block_bytes;
+        const int sub = column % 256 / 8;
+        const int group = sub / 4;
+        unsigned scale, signs;
+        uint64_t code;
+        if (type == 16 || type == 18) {
+            const unsigned packed = u32(p + (type == 16 ? 6 + 8 * group : 66 + 4 * group));
+            scale = packed >> 28;
+            signs = ksigns_iq2xs[(packed >> (7 * (sub % 4))) & 127];
+            if (type == 16) code = iq2xxs_grid[p[2 + 8 * group + sub % 4]];
+            else code = iq3xxs_grid[p[2 + sub * 2]] | (uint64_t)iq3xxs_grid[p[3 + sub * 2]] << 32;
+        } else if (type == 17) {
+            const unsigned packed = u16(p + 2 + sub * 2);
+            scale = (p[66 + group] >> (4 * (sub / 2 % 2))) & 15;
+            signs = ksigns_iq2xs[packed >> 9];
+            code = iq2xs_grid[packed & 511];
+        } else {
+            const unsigned index = p[2 + sub] | (p[66 + group] >> (2 * (sub % 4)) & 3) << 8;
+            scale = (p[74 + group] >> (4 * (sub / 2 % 2))) & 15;
+            signs = p[34 + sub];
+            code = iq2s_grid[index];
+        }
+        const float factor = f16(p) * (0.5f + scale) * (type == 18 ? 0.5f : 0.25f);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            float value = factor * (uint8_t)(code >> (8 * j));
+            out[j] = (signs >> j & 1) ? -value : value;
+        }
+    } else {
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = decode(type, row, column + j);
+    }
+}

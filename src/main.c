@@ -14,7 +14,7 @@ typedef struct {
     int context, batch, generate, bench_prompt, report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special;
+    bool raw, benchmark, tokenize, special, gpu_kv;
 } Options;
 
 static void usage(FILE *out) {
@@ -33,6 +33,7 @@ static void usage(FILE *out) {
         "  --model PATH           Override the default GGUF\n"
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–256)\n"
+        "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --show-special         Print control tokens along with generated text\n"
         "  --report-every N       Benchmark window size in tokens (default 256)\n"
         "  --prompt-tokens N      Benchmark prompt size (repeat or truncate input)\n"
@@ -111,6 +112,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--model")) opt.model = VALUE();
         else if (IS("--dump-logits")) opt.dump = VALUE();
         else if (IS("--raw")) opt.raw = true;
+        else if (IS("--gpu-kv")) opt.gpu_kv = true;
         else if (IS("--show-special")) opt.special = true;
         else fail("Unknown argument %s (see --help)", a);
 #undef VALUE
@@ -216,7 +218,7 @@ int main(int argc, char **argv) {
         size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch);
+        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
         double start = seconds(), window_start = start;

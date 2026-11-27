@@ -7,6 +7,56 @@ __device__ inline float wave_sum(float value) {
     return __shfl(value, 0, wave);
 }
 
+__device__ static const uint8_t *matrix_row(Matrix m, int expert, int row) {
+    if (m.expert_data) return m.expert_data[expert] + (size_t)row * m.stride;
+    return m.data + ((size_t)expert * m.rows + row) * m.stride;
+}
+
+// One lane decodes an entire low-bit codeword or packed byte. This
+// amortizes metadata and codebook reads across adjacent float products.
+__device__ __forceinline__ float lowbit_dot(int type, const uint8_t *w, const float *x,
+                                          int columns, int lane) {
+    float sums[4] = {0};
+    if (type == 19) {
+        for (int block = 0; block < columns / 256; ++block) {
+            const uint8_t *p = w + block * 50;
+            unsigned high = u16(p + 34 + (lane / 4) * 2);
+            unsigned index = p[2 + lane] | ((high >> (3 * (lane % 4)) & 7) << 8);
+            uint64_t code = iq1s_grid[index];
+            const float scale = f16(p) * (2 * ((high >> 12) & 7) + 1);
+            const float delta = high & 0x8000 ? -0.125f : 0.125f;
+            const float *a = x + block * 256 + lane * 8;
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                int q = (int8_t)(code >> (8 * j));
+                sums[j % 4] = fmaf(a[j], scale * (q + delta), sums[j % 4]);
+            }
+        }
+    } else if (type == 42) {
+        const int position = lane % 16;
+        for (int i = lane * 4; i < columns; i += wave * 4) {
+            const uint8_t *p = w + i / 64 * 18;
+            const unsigned packed = p[2 + position];
+            float scale = f16(p);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                int q = ((packed >> (2 * j)) & 3) - 1;
+                sums[j] = fmaf(x[i + j], scale * q, sums[j]);
+            }
+        }
+    } else if (type == 8) {
+        const int position = lane % 8;
+        for (int i = lane * 4; i < columns; i += wave * 4) {
+            const uint8_t *p = w + i / 32 * 34;
+            float scale = f16(p);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j)
+                sums[j] = fmaf(x[i + j], scale * (int8_t)p[2 + position * 4 + j], sums[j]);
+        }
+    }
+    return (sums[0] + sums[1]) + (sums[2] + sums[3]);
+}
+
 __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, const float *input, float *output, const int *ids, int input_stride) {
     const int row = blockIdx.x * 4 + threadIdx.x / wave;
     const int lane = threadIdx.x % wave;
@@ -14,61 +64,94 @@ __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, c
     if (row >= matrix.rows) return;
     const int expert = Routed ? ids[item] : 0;
     const float *x = input + ((size_t)item / input_stride) * matrix.cols;
-    const uint8_t *w = matrix.data + (((size_t)expert) * matrix.rows + row) * matrix.stride;
-    float a = 0, b = 0;
-    for (int i = lane; i < matrix.cols; i += 2 * wave) {
-        a = fmaf(x[i], decode(T, w, i), a);
-        if (i + wave < matrix.cols) b = fmaf(x[i + wave], decode(T, w, i + wave), b);
+    const uint8_t *w = matrix_row(matrix, expert, row);
+    float value = 0;
+    if (T == 8 || T == 19 || T == 42) {
+        value = lowbit_dot(T, w, x, matrix.cols, lane);
+    } else {
+        float a = 0, b = 0;
+        for (int i = lane; i < matrix.cols; i += 2 * wave) {
+            a = fmaf(x[i], decode(T, w, i), a);
+            if (i + wave < matrix.cols) b = fmaf(x[i + wave], decode(T, w, i + wave), b);
+        }
+        value = a + b;
     }
-    float sum = wave_sum(a + b);
+    float sum = wave_sum(value);
     if (!lane) output[((size_t)item) * matrix.rows + row] = sum * (matrix.scales ? matrix.scales[expert] : 1.f);
 }
 
-// One tile shares decoded weights across 16 input rows. In expert mode each
-// tile consumes a list of routed token/slot pairs for a single expert.
-__device__ __forceinline__ void matmul_impl(int T, bool Routed, Matrix matrix, const float *input, float *output, int batch,
-                             const int *counts, const int *pairs, int input_stride) {
-    enum { tile = 16, depth = 32 };
-    const int expert = Routed ? blockIdx.z : 0;
-    const int population = Routed ? counts[expert] : batch;
-    const int n0 = blockIdx.y * tile;
-    if (n0 >= population) return;
-    const int m0 = blockIdx.x * tile;
-    const int lane = threadIdx.x;
-    const int col = lane % tile;
-    const int line = lane / tile;
-    __shared__ float w[tile][depth + 1], x[tile][depth + 1];
-    __shared__ int items[tile];
-    if (lane < tile) {
-        const int n = n0 + lane;
-        items[lane] = n >= population ? -1 : Routed ? pairs[expert * batch + n] : n;
-    }
-    __syncthreads();
-    float acc[2] = {0};
-    for (int start = 0; start < matrix.cols; start += depth) {
-        for (int i = lane; i < tile * depth; i += blockDim.x) {
-            int m = m0 + i / depth;
-            int k = start + i % depth;
-            int item = items[i / depth];
-            const uint8_t *row = matrix.data + (((size_t)expert) * matrix.rows + m) * matrix.stride;
-            w[i / depth][i % depth] = m < matrix.rows && k < matrix.cols ? decode(T, row, k) : 0;
-            x[i / depth][i % depth] = item >= 0 && k < matrix.cols ?
-                input[((size_t)item / input_stride) * matrix.cols + k] : 0;
+// Each lane accumulates a register tile. Decoded weights and inputs
+// cross LDS once per K tile and are reused across output rows and tokens.
+__device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix, const float *input,
+                                           float *output, int batch, const int *counts, const int *pairs,
+                                           int input_stride) {
+    enum { output_tile = 32, dense_tile = 32, expert_tile = 32, depth = 32 };
+    const int token_tile = routed ? expert_tile : dense_tile;
+    const int token_regs = token_tile / 8;
+    const int expert = routed ? blockIdx.z : 0;
+    const int population = routed ? counts[expert] : batch;
+    const int start_token = blockIdx.y * token_tile;
+    if (start_token >= population) return;
+    const int row0 = blockIdx.x * output_tile;
+    const int thread = threadIdx.x;
+    const int col = thread % 8;
+    const int line = thread / 8;
+    __shared__ float w[output_tile][depth + 4];
+    __shared__ float x[dense_tile][depth + 1];
+    __shared__ int items[dense_tile];
+
+    for (int n0 = start_token; n0 < population; n0 += routed ? token_tile : batch) {
+        if (thread < token_tile) {
+            const int n = n0 + thread;
+            items[thread] = n >= population ? -1 : routed ? pairs[expert * batch + n] : n;
         }
         __syncthreads();
-        #pragma unroll
-        for (int k = 0; k < depth; ++k) {
-            acc[0] = fmaf(w[col][k], x[line][k], acc[0]);
-            acc[1] = fmaf(w[col][k], x[line + 8][k], acc[1]);
+        float acc[4][4] = {{0}};
+        for (int start = 0; start < matrix.cols; start += depth) {
+            for (int i = thread * 8; i < output_tile * depth; i += 64 * 8) {
+                const int row = row0 + i / depth;
+                const int k = start + i % depth;
+                float decoded[8] = {0};
+                if (row < matrix.rows && k + 7 < matrix.cols)
+                    decode_octet(type, matrix_row(matrix, expert, row), k, decoded);
+                #pragma unroll
+                for (int j = 0; j < 8; ++j)
+                    w[i / depth][i % depth + j] = decoded[j];
+            }
+            for (int i = thread; i < token_tile * depth; i += 64) {
+                const int item = items[i / depth];
+                const int k = start + i % depth;
+                x[i / depth][i % depth] = item >= 0 && k < matrix.cols ?
+                    input[(size_t)(item / input_stride) * matrix.cols + k] : 0;
+            }
+            __syncthreads();
+            #pragma unroll 8
+            for (int k = 0; k < depth; ++k) {
+                float weight[4];
+                #pragma unroll
+                for (int m = 0; m < 4; ++m) weight[m] = w[col + m * 8][k];
+                #pragma unroll
+                for (int n = 0; n < token_regs; ++n) {
+                    if (n0 + line + n * 8 < population) {
+                        float value = x[line + n * 8][k];
+                        #pragma unroll
+                        for (int m = 0; m < 4; ++m) acc[n][m] = fmaf(weight[m], value, acc[n][m]);
+                    }
+                }
+            }
+            __syncthreads();
         }
-        __syncthreads();
-    }
-    if (m0 + col < matrix.rows) {
         const float scale = matrix.scales ? matrix.scales[expert] : 1.f;
-        for (int j = 0; j < 2; ++j) {
-            int item = items[line + j * 8];
-            if (item >= 0) output[((size_t)item) * matrix.rows + m0 + col] = acc[j] * scale;
+        for (int n = 0; n < token_regs; ++n) {
+            int item = items[line + n * 8];
+            if (item >= 0)
+                for (int m = 0; m < 4; ++m) {
+                    int row = row0 + col + m * 8;
+                    if (row < matrix.rows)
+                        output[(size_t)item * matrix.rows + row] = acc[n][m] * scale;
+                }
         }
+        __syncthreads();
     }
 }
 
@@ -341,6 +424,109 @@ extern "C" __global__ void attention_parts(float *partial, Cache cache, const fl
     if (!lane) {
         out[head_dim] = high;
         out[head_dim + 1] = total;
+    }
+}
+
+__device__ static float wave_max(float value) {
+    for (int offset = wave / 2; offset; offset /= 2)
+        value = fmaxf(value, __shfl_down(value, offset, wave));
+    return __shfl(value, 0, wave);
+}
+
+// Read each KV tile once for four adjacent query positions and all three
+// query heads sharing the same KV head. LDS changes the layout between QK
+// (lanes are keys) and PV (lanes are value features).
+extern "C" __global__ void attention_prefill(float *partial, Cache cache, const float *q, const float *bias,
+                                             const float *sinks, int start, int window, int batch) {
+    enum { key_tile = 32, group_size = heads / kv_heads, queries = query_tile * group_size };
+    const int kv_head = blockIdx.x;
+    const int token0 = blockIdx.y * query_tile;
+    const int split = blockIdx.z;
+    const int lane = threadIdx.x % wave, wave_id = threadIdx.x / wave;
+    const int oldest = window ? max(0, start + token0 - window + 1) : 0;
+    const int lower = oldest + split * span;
+    const int upper = min(start + min(batch, token0 + query_tile), lower + span);
+    const int query0 = kv_head * group_size;
+    __shared__ float kv_tile[head_dim * (key_tile + 1)];
+    __shared__ float probability[queries][key_tile];
+    __shared__ float query[queries][head_dim];
+    for (int i = threadIdx.x; i < queries * head_dim; i += 128) {
+        const int slot = i / head_dim, feature = i % head_dim;
+        const int token = token0 + slot / group_size;
+        const int q_head = query0 + slot % group_size;
+        query[slot][feature] = token < batch ? q[(token * heads + q_head) * head_dim + feature] : 0.f;
+    }
+    float high[3], total[3], numerator[3][4] = {{0}};
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        const int slot = wave_id + j * 4;
+        const int token = token0 + slot / group_size;
+        const int q_head = query0 + slot % group_size;
+        const bool include_sink = split == 0 && token < batch;
+        high[j] = include_sink ? sinks[token * heads + q_head] : -INFINITY;
+        total[j] = include_sink ? 1.f : 0.f;
+    }
+    for (int base = lower; base < upper; base += key_tile) {
+        for (int i = threadIdx.x; i < key_tile * head_dim; i += 128) {
+            const int key = i / head_dim, d = i % head_dim;
+            kv_tile[d * (key_tile + 1) + key] =
+                base + key < upper ? cache_row(cache, base + key, kv_head)[d] : 0.f;
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) {
+            const int slot = wave_id + j * 4;
+            const int token = token0 + slot / group_size;
+            const int q_head = query0 + slot % group_size;
+            const int distance = start + token - (base + lane);
+            const bool valid = token < batch && base + lane < upper && distance >= 0 && (!window || distance < window);
+            float score = 0;
+            #pragma unroll 8
+            for (int d = 0; d < head_dim; ++d)
+                score = fmaf(query[slot][d], kv_tile[d * (key_tile + 1) + lane], score);
+            score *= 0.08838834764831845f;
+            if (valid && distance < extent) score += bias[(token * heads + q_head) * extent + distance];
+            if (!valid) score = -INFINITY;
+            float new_high = fmaxf(high[j], wave_max(score));
+            float carry = isfinite(high[j]) ? expf(high[j] - new_high) : 0.f;
+            float p = valid ? expf(score - new_high) : 0.f;
+            total[j] = fmaf(total[j], carry, wave_sum(p));
+            high[j] = new_high;
+            probability[slot][lane] = p;
+            #pragma unroll
+            for (int f = 0; f < 4; ++f) numerator[j][f] *= carry;
+        }
+        __syncthreads();
+        for (int i = threadIdx.x; i < key_tile * head_dim; i += 128) {
+            const int key = i / head_dim, d = i % head_dim;
+            kv_tile[i] = base + key < upper ? cache_row(cache, base + key, kv_head)[head_dim + d] : 0.f;
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) {
+            const int slot = wave_id + j * 4;
+            #pragma unroll 4
+            for (int key = 0; key < key_tile; ++key) {
+                const float p = probability[slot][key];
+                #pragma unroll
+                for (int f = 0; f < 4; ++f)
+                    numerator[j][f] = fmaf(p, kv_tile[key * head_dim + lane + f * wave], numerator[j][f]);
+            }
+        }
+        __syncthreads();
+    }
+    for (int j = 0; j < 3; ++j) {
+        const int slot = wave_id + j * 4;
+        const int token = token0 + slot / group_size;
+        const int q_head = query0 + slot % group_size;
+        if (token >= batch) continue;
+        const size_t head_row = token * heads + q_head;
+        float *out = partial + (head_row * gridDim.z + split) * part_size;
+        for (int f = 0; f < 4; ++f) out[f * wave + lane] = numerator[j][f];
+        if (!lane) {
+            out[head_dim] = high[j];
+            out[head_dim + 1] = total[j];
+        }
     }
 }
 
