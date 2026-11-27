@@ -1,8 +1,24 @@
 # InkDNA2 handoff
 
-The engine runs Inkling-2-Mini-UD-Q2_K_XL on the Radeon RX 6750 XT using an independent C23 host and wave32 HIP kernels for `gfx1030`. Commit `81ff44e` is the latest implementation milestone. The full-context benchmark filled 65,536 positions with a 65,408-token prompt and 128 decode steps. Performance work is paused. When it resumes, prioritize sustained prefill. The targets remain 500 prompt tokens/s and 25 generated tokens/s across the context, with no lossy changes to model inference.
+The next implementation milestone is to add and optimize **Ternary Bonsai 2.5 27B** on the Radeon RX 6750 XT. Keep the C23 host and independent wave32 HIP backend. The current engine supports Inkling-2-Mini-UD-Q2_K_XL at commit `81ff44e`. Bonsai support, full GPU residency, maximum context, and speed are unverified.
 
-## Build and run
+## Bonsai target and implementation sequence
+
+The development machine has these files under `~/.models`:
+
+| File | Purpose | Observed size |
+| --- | --- | ---: |
+| `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | Dense ternary model with multi-token prediction head | 6,232,818,944 bytes |
+| `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | Matching vision encoder and projector for image inputs | 629,246,976 bytes |
+
+The reason for the pivot is expected task quality. The working hypothesis is that Bonsai 2.5's dense Qwen-derived graph will solve the user's coding and long-context tasks better than the current 2-bit Inkling loop model. Confirm this with matched tasks and task success, since architecture and packing alone cannot establish quality. [PrismML model card](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)
+
+1. Establish a reference with a runtime that supports the exact `PTQ1_0` file and projector. Verify text logits and greedy tokens with MTP disabled, then verify image inputs and MTP separately. Keep the reference runtime external to the custom engine.
+2. Implement the Bonsai text graph, including Gated DeltaNet recurrent state, gated full attention with rotary positions, and dense feed-forward layers. Implement the GGUF's ternary decoding, per-block scales, and matching Hadamard transform on activations. Add model and projector discovery through `~/.models` with explicit overrides. Verify the projector output and visual token positions before measuring multimodal speed. [Qwen base architecture](https://huggingface.co/Qwen/Qwen3.8-27B) · [PrismML weight representation](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF#weight-representation-ternary-g128)
+3. Keep weights, KV, recurrent state, and inference scratch on the GPU. Include the encoder and projector in the memory budget for vision runs. Use a higher-precision KV baseline for fidelity comparisons at a context where it fits. Benchmark **Q4_0 KV** as the requested long-context option and measure its quality impact separately from weight packing. Verify all-GPU operation at 65,536 positions, then measure the maximum practical text and vision context. The smaller model is expected to leave more room for KV, but the actual ceiling depends on the GGUF metadata, scratch, recurrent state, and available VRAM.
+4. Prioritize late-context prefill and tune the packed ternary projections, recurrent layers, and attention for RDNA 2 based on profiles. The targets remain **500 prompt tokens/s and 25 generated tokens/s sustained**. Report window rates at 64K and at longer validated contexts, along with VRAM use, KV format, and MTP settings. Benchmark plain and MTP decode separately and count emitted tokens. Verify each optimization against the reference and commit each meaningful milestone.
+
+## Current Inkling build and run
 
 ```sh
 ./build.sh
@@ -15,7 +31,7 @@ INK_ROCBLAS=1 ./build.sh
 
 `build.sh` wraps CMake and Ninja. `run.sh` launches the existing build and discovers the model in the current user's `~/.models`. Use `--model` or `INK_MODEL` to override discovery. See [README.md](README.md) for dependencies and presets.
 
-## Verified results
+## Verified Inkling results
 
 | Engine | KV precision | Prefill microbatch | Mean prefill | Mean decode near 64K |
 | --- | --- | ---: | ---: | ---: |
@@ -44,7 +60,7 @@ The tracked `LICENSE` is byte-identical to the system GPLv3 file used as the rec
 - The supplied GGUF filename is a discovery preference. The engine checks the `inkling2_loop` graph, fixed dimensions, tensor layout, and an IQ4_XS **token embedding tensor**. The supplied Q2_K_XL model uses mixed quantization. IQ4_XS on the embeddings alone says nothing about whether the rest of the file fits. See [model validation](src/engine.c) and [kernel dimensions](src/kernel_types.h).
 - The 15.7 GB Inkling-2-Mini-UD-IQ4_XS variant remains untested. The standard prefill placement loads the projection weights into VRAM at startup. `--gpu-kv` can spill experts to RAM from startup if the layout fits the existing checks and placement budget. Expert matrices with spilled weights bypass the current rocBLAS prefill path. Batched staging for those experts is an unmeasured improvement candidate.
 
-## Where to resume
+## Deferred Inkling experiments
 
 - Start with an unprofiled 64K baseline and a separate `INK_PROFILE=1` run for attribution. Track the final prefill window as well as the overall mean. Repeat unprofiled runs to quantify the observed decode variability.
 - Inspect FP32 full-attention staging and the two-span GEMMs in [src/engine.c](src/engine.c). A candidate for measurement is staging the resident prefix and mapped tail into one contiguous GPU buffer before attention. Compare the extra copy and scratch cost against the split GEMMs. The candidate has no recorded timing or correctness result.
