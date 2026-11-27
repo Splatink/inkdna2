@@ -13,6 +13,7 @@ enum {
 };
 
 enum { bonsai_rotation_size = 1024, bonsai_rotation_threads = 256 };
+enum { bonsai_attention_tile = 64, bonsai_attention_record = bonsai_head + 2 };
 
 enum {
     wave = 32, quant_vector_lanes = 16, width = 2304, experts = 128, selected = 8, inner = 1152,

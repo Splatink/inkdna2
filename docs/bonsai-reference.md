@@ -195,3 +195,48 @@ Repeating the InkDNA2 command with `--context 65536` allocated 4,096
 MiB of FP16 KV on the GPU and produced a byte-identical logit dump for
 the same five-token prompt. This verifies allocation capacity and
 short-prompt behavior at that setting. A filled-context run is pending.
+
+## Q4_0 KV and tiled attention
+
+```bash
+python3 -c 'print("A square has four sides. " * 13 + "The capital of France is", end="")' > "$out/kv-prompt"
+./run.sh bonsai --context 512 --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/f16.bin"
+./run.sh bonsai --context 512 --q4-kv --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/q4.bin"
+for format in f16 q4_0; do
+    mkdir -p "$out/prism-$format"
+    "$ref/llama-debug" -m "$model" -ngl 99 -t 8 -c 512 -b 128 -ub 128 \
+        -fa on -ctk "$format" -ctv "$format" -p "$(cat "$out/kv-prompt")" \
+        --tensor-filter '^result_output$' --save-logits --logits-output-dir "$out/prism-$format" -n 1
+    "$ref/llama-completion" -m "$model" -ngl 99 -t 8 -c 512 -b 128 -ub 128 \
+        -fa on -ctk "$format" -ctv "$format" -no-cnv --temp 0 -p "$(cat "$out/kv-prompt")" -n 8
+done
+```
+
+Each run used 83 prompt tokens from empty context, then eight greedy
+tokens for the completion comparison. Decode rates exclude the first
+sample from the prefill logits and cover seven evaluations starting after
+the 83-token prompt. These are whole-phase means.
+
+| Runtime | KV | Prefill batch limit | Prompt t/s | Decode t/s |
+| --- | --- | ---: | ---: | ---: |
+| InkDNA2 | FP16 | 1 | 16.13 | 15.34 |
+| InkDNA2 | Q4_0 | 1 | 16.11 | 15.34 |
+| PrismML ROCm | FP16 | 128 | 61.70 | 33.98 |
+| PrismML ROCm | Q4_0 | 128 | 61.92 | 33.00 |
+
+All four runs selected the same first token and produced the same
+continuation. The RMS logit difference from switching FP16 to Q4_0 was
+0.08271 in InkDNA2 and 0.07390 in PrismML. At matching cache precision,
+InkDNA2 differed from PrismML by RMS 0.03028 for FP16 and 0.10442 for
+Q4_0. This comparison covers one short prompt.
+
+```bash
+./run.sh bonsai --context 262144 --q4-kv --raw -p 'The capital of France is' \
+    -n 0 --dump-logits "$out/max-allocated.bin"
+```
+
+The RX 6750 XT allocated all 262,144 checkpoint positions using 4,608 MiB
+of Q4_0 KV and 97 MiB of attention workspace. The five-token logits were
+byte-identical to the 512-position Q4_0 allocation. This verifies
+allocation at the model limit, which is 196,608 positions beyond 64K.
+The maximum *filled* context and sustained throughput remain unmeasured.

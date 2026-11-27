@@ -18,7 +18,7 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, bonsai;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, bonsai, q4_kv;
 } Options;
 
 static void usage(FILE *out) {
@@ -38,6 +38,7 @@ static void usage(FILE *out) {
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
         "  --blas-prefill         Use optional FP32 rocBLAS for prefill\n"
+        "  --q4-kv                Use GPU Q4_0 K and V for Bonsai\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
         "  --expert-profile PATH  Use routing frequencies for expert residency with --gpu-kv\n"
@@ -125,6 +126,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--prompt") || IS("-p")) opt.prompt = VALUE();
         else if (IS("--file") || IS("-f")) opt.file = VALUE();
         else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
+        else if (IS("--q4-kv")) opt.q4_kv = true;
         else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
         else if (IS("--batch")) opt.batch = number(VALUE(), 1, 4096);
         else if (IS("--prompt-tokens")) opt.bench_prompt = number(VALUE(), 1, 1048576);
@@ -295,9 +297,10 @@ int main(int argc, char **argv) {
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
         bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
         if (is_bonsai && (opt.adaptive_kv || opt.blas_prefill || opt.profile || opt.record_experts))
-            fail("This Bonsai backend uses GPU FP16 KV and does not support Inkling-specific options");
+            fail("This Bonsai backend uses GPU KV and does not support Inkling-specific options");
+        if (!is_bonsai && opt.q4_kv) fail("--q4-kv requires Bonsai");
         if (is_bonsai) opt.batch = 1;
-        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context) : nullptr;
+        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.q4_kv) : nullptr;
         Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
         int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);

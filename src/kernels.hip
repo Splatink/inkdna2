@@ -1000,23 +1000,103 @@ extern "C" __global__ void bonsai_kv_store(__half *k_cache, __half *v_cache, con
     v_cache[offset] = __float2half_rn(v[i]);
 }
 
-extern "C" __global__ void bonsai_attention(float *out, const float *q, const float *gate,
-                                             const __half *k, const __half *v, int position) {
-    int h = blockIdx.x, i = threadIdx.x;
-    const int kv = h / (bonsai_heads / bonsai_kv_heads);
-    float qi = q[h * bonsai_head + i];
-    __shared__ float partials[8];
-    float maximum = -INFINITY, denom = 0, result = 0;
-    for (int p = 0; p <= position; ++p) {
-        size_t at = ((size_t)p * bonsai_kv_heads + kv) * bonsai_head + i;
-        float score = bonsai_sum(qi * __half2float(k[at]), partials) / 16.f;
-        float next = fmaxf(maximum, score);
-        float previous = expf(maximum - next), current = expf(score - next);
-        denom = denom * previous + current;
-        result = result * previous + current * __half2float(v[at]);
-        maximum = next;
+// Q4_0 uses the sign of the first maximum-magnitude value for its scale.
+__device__ static void bonsai_pack_q4(uint8_t *out, const float *in) {
+    float maximum = 0;
+    for (int i = 0; i < 32; ++i)
+        if (fabsf(in[i]) > fabsf(maximum)) maximum = in[i];
+    const float scale = maximum / -8.f;
+    const float inv = scale ? 1.f / scale : 0.f;
+    const unsigned half = __half_as_ushort(__float2half_rn(scale));
+    out[0] = half & 255;
+    out[1] = half >> 8;
+    for (int i = 0; i < 16; ++i) {
+        int lo = min(15, (int)(in[i] * inv + 8.5f));
+        int hi = min(15, (int)(in[i + 16] * inv + 8.5f));
+        out[i + 2] = lo | (hi << 4);
     }
-    int col = h * bonsai_head + i;
+}
+
+extern "C" __global__ void bonsai_kv_store_q4(uint8_t *k_cache, uint8_t *v_cache, const float *k,
+                                              const float *v, int position) {
+    const int block = threadIdx.x;
+    const int blocks = bonsai_kv_heads * bonsai_head / 32;
+    size_t offset = ((size_t)position * blocks + block) * 18;
+    bonsai_pack_q4(k_cache + offset, k + block * 32);
+    bonsai_pack_q4(v_cache + offset, v + block * 32);
+}
+
+__device__ static float bonsai_cache_value(const uint8_t *cache, int position, int kv, int i, bool q4) {
+    size_t row = (size_t)position * bonsai_kv_heads + kv;
+    if (q4) return decode(2, cache + row * (bonsai_head / 32 * 18), i);
+    return __half2float(((const __half *)cache)[row * bonsai_head + i]);
+}
+
+extern "C" __global__ void bonsai_attention(float *parts, const float *q,
+                                             const uint8_t *k, const uint8_t *v, int position, bool q4) {
+    const int head = blockIdx.x / (position / bonsai_attention_tile + 1);
+    const int tile = blockIdx.x % (position / bonsai_attention_tile + 1);
+    const int i = threadIdx.x, lane = i % wave;
+    const int kv = head / (bonsai_heads / bonsai_kv_heads);
+    const int start = tile * bonsai_attention_tile;
+    const int count = min(bonsai_attention_tile, position - start + 1);
+    __shared__ float scores[bonsai_attention_tile];
+    float query[bonsai_head / wave];
+    for (int d = 0; d < bonsai_head / wave; ++d)
+        query[d] = q[head * bonsai_head + d * wave + lane];
+    for (int p = i / wave; p < count; p += bonsai_head / wave) {
+        float score = 0;
+        for (int d = 0; d < bonsai_head / wave; ++d)
+            score = fmaf(query[d], bonsai_cache_value(k, start + p, kv, d * wave + lane, q4), score);
+        score = wave_sum(score) / 16.f;
+        if (!lane) scores[p] = score;
+    }
+    __syncthreads();
+    // Each wave reduces the same tile scores so all output features see the same normalization.
+    float maximum = i % wave < count ? scores[lane] : -INFINITY;
+    if (lane + wave < count) maximum = fmaxf(maximum, scores[lane + wave]);
+    for (int delta = wave / 2; delta; delta /= 2)
+        maximum = fmaxf(maximum, __shfl_xor(maximum, delta, wave));
+    __syncthreads();
+    if (i < count) scores[i] = expf(scores[i] - maximum);
+    __syncthreads();
+
+    float result = 0;
+    for (int p = 0; p < count; ++p)
+        result = fmaf(scores[p], bonsai_cache_value(v, start + p, kv, i, q4), result);
+    float sum = lane < count ? scores[lane] : 0.f;
+    if (lane + wave < count) sum += scores[lane + wave];
+    sum = wave_sum(sum);
+    float *record = parts + (size_t)blockIdx.x * bonsai_attention_record;
+    record[i] = result;
+    if (!i) {
+        record[bonsai_head] = maximum;
+        record[bonsai_head + 1] = sum;
+    }
+}
+
+extern "C" __global__ void bonsai_attention_merge(float *out, const float *parts, const float *gate, int tiles) {
+    int head = blockIdx.x, i = threadIdx.x;
+    const float *records = parts + (size_t)head * tiles * bonsai_attention_record;
+    __shared__ float partials[8];
+    float maximum = -INFINITY;
+    for (int tile = i; tile < tiles; tile += bonsai_head)
+        maximum = fmaxf(maximum, records[(size_t)tile * bonsai_attention_record + bonsai_head]);
+    for (int delta = wave / 2; delta; delta /= 2)
+        maximum = fmaxf(maximum, __shfl_xor(maximum, delta, wave));
+    if (i % wave == 0) partials[i / wave] = maximum;
+    __syncthreads();
+    maximum = -INFINITY;
+    for (int j = 0; j < bonsai_head / wave; ++j) maximum = fmaxf(maximum, partials[j]);
+
+    float denom = 0, result = 0;
+    for (int tile = 0; tile < tiles; ++tile) {
+        const float *record = records + (size_t)tile * bonsai_attention_record;
+        float scale = expf(record[bonsai_head] - maximum);
+        denom = fmaf(scale, record[bonsai_head + 1], denom);
+        result = fmaf(scale, record[i], result);
+    }
+    int col = head * bonsai_head + i;
     out[col] = result / denom * sigmoid(gate[col]);
 }
 
