@@ -75,8 +75,8 @@ The `bonsai` preset selects
 `~/.models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` and starts with a
 4,096-token context. Use `--model` or `INK_MODEL` for an explicit path,
 `--context` to change capacity, and `--effort none` to disable thinking
-in the single-turn template. The current text baseline runs at batch 1
-with FP16 KV and plain autoregressive decoding. Pass `--q4-kv` to use
+in the single-turn template. The preset uses a prompt batch limit of 64, FP16 KV, and plain
+autoregressive decoding. Use `--batch` to change the prompt batch limit. Pass `--q4-kv` to use
 GPU-resident Q4_0 keys and values. See
 [reference results](docs/bonsai-reference.md) for the fidelity and
 throughput measurements.

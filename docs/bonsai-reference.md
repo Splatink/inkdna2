@@ -173,7 +173,7 @@ loading. KV, recurrent state, and inference scratch are still pending.
 
 ```bash
 ./build.sh
-./run.sh bonsai --context 512 --raw -p 'The capital of France is' \
+./run.sh bonsai --batch 1 --context 512 --raw -p 'The capital of France is' \
     --temperature 0 -n 8 --dump-logits "$out/inkdna2.bin"
 "$ref/llama-debug" -m "$model" -ngl 99 -t 8 -ctk f16 -ctv f16 \
     "${text_args[@]}" --tensor-filter '^result_output$' --save-logits \
@@ -200,8 +200,8 @@ short-prompt behavior at that setting. A filled-context run is pending.
 
 ```bash
 python3 -c 'print("A square has four sides. " * 13 + "The capital of France is", end="")' > "$out/kv-prompt"
-./run.sh bonsai --context 512 --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/f16.bin"
-./run.sh bonsai --context 512 --q4-kv --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/q4.bin"
+./run.sh bonsai --batch 1 --context 512 --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/f16.bin"
+./run.sh bonsai --batch 1 --context 512 --q4-kv --raw --file "$out/kv-prompt" --temperature 0 -n 8 --dump-logits "$out/q4.bin"
 for format in f16 q4_0; do
     mkdir -p "$out/prism-$format"
     "$ref/llama-debug" -m "$model" -ngl 99 -t 8 -c 512 -b 128 -ub 128 \
@@ -231,7 +231,7 @@ InkDNA2 differed from PrismML by RMS 0.03028 for FP16 and 0.10442 for
 Q4_0. This comparison covers one short prompt.
 
 ```bash
-./run.sh bonsai --context 262144 --q4-kv --raw -p 'The capital of France is' \
+./run.sh bonsai --batch 1 --context 262144 --q4-kv --raw -p 'The capital of France is' \
     -n 0 --dump-logits "$out/max-allocated.bin"
 ```
 
@@ -240,3 +240,39 @@ of Q4_0 KV and 97 MiB of attention workspace. The five-token logits were
 byte-identical to the 512-position Q4_0 allocation. This verifies
 allocation at the model limit, which is 196,608 positions beyond 64K.
 The maximum *filled* context and sustained throughput remain unmeasured.
+
+## Batched prefill
+
+The prompt path batches packed projections across tokens. Convolution
+and DeltaNet advance in sequence order within each layer. Full attention
+writes and reads KV in position order. Decode uses the single-token
+projection path.
+
+Repeat the 83-token runs above with `--batch 32` and `--batch 83`, keeping
+the other options fixed. Both batches produced the same eight greedy
+tokens as batch 1 for both cache formats. Against batch 1, the two
+batched runs each differed by RMS 0.0000663 with FP16 KV and 0.02761
+with Q4_0 KV. The larger divergence with Q4_0 needs broader evaluation.
+
+| KV | Prompt batch limit | Mean prompt t/s | Mean decode t/s |
+| --- | ---: | ---: | ---: |
+| FP16 | 1 | 16.09 | 15.32 |
+| FP16 | 32 | 25.68 | 15.39 |
+| FP16 | 83 | 33.89 | 15.35 |
+| Q4_0 | 1 | 16.08 | 15.30 |
+| Q4_0 | 32 | 25.55 | 15.41 |
+| Q4_0 | 83 | 33.98 | 15.35 |
+
+The table covers 83 prompt tokens from empty context and seven decode
+evaluations after the prompt, with eight generated tokens.
+
+```bash
+./run.sh bench --model "$model" --q4-kv --context 512 --prompt-tokens 256 \
+    --batch 64 --report-every 64 -n 8 --decode-report-every 4
+```
+
+This separate run averaged 31.22 prompt tokens/s from empty context.
+Its four prefill windows, starting at positions 0, 64, 128, and 192,
+measured 31.41, 31.17, 31.18, and 31.11 tokens/s. The eight timed decode
+evaluations after position 256 averaged 15.34 tokens/s, with successive
+four-token windows at 15.39 and 15.29 tokens/s.

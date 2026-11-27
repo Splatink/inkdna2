@@ -926,63 +926,77 @@ __device__ static float bonsai_sum(float x, float *partials) {
     return total;
 }
 
-extern "C" __global__ void bonsai_conv_step(float *x, float *history, const float *w) {
+extern "C" __global__ void bonsai_conv_step(float *x, float *history, const float *w, int count) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= bonsai_qkv) return;
-    float current = x[i];
-    float sum = current * w[i * bonsai_conv + 3];
-    for (int j = 0; j < bonsai_conv - 1; ++j) {
-        sum = fmaf(history[j * bonsai_qkv + i], w[i * bonsai_conv + j], sum);
-        history[j * bonsai_qkv + i] = j == bonsai_conv - 2 ? current : history[(j + 1) * bonsai_qkv + i];
+    float prior[bonsai_conv - 1];
+    for (int j = 0; j < bonsai_conv - 1; ++j) prior[j] = history[j * bonsai_qkv + i];
+    for (int token = 0; token < count; ++token) {
+        float *row = x + (size_t)token * bonsai_qkv;
+        float current = row[i];
+        float sum = current * w[i * bonsai_conv + bonsai_conv - 1];
+        for (int j = 0; j < bonsai_conv - 1; ++j) {
+            sum = fmaf(prior[j], w[i * bonsai_conv + j], sum);
+            prior[j] = j == bonsai_conv - 2 ? current : prior[j + 1];
+        }
+        row[i] = sum * sigmoid(sum);
     }
-    x[i] = sum * sigmoid(sum);
+    for (int j = 0; j < bonsai_conv - 1; ++j) history[j * bonsai_qkv + i] = prior[j];
 }
 
 extern "C" __global__ void bonsai_delta(float *out, const float *x, const float *z,
                                          const float *alpha, const float *beta, const float *a,
-                                         const float *dt, const float *weight, float *state, float eps) {
+                                         const float *dt, const float *weight, float *state, float eps, int count) {
     const int h = blockIdx.x, i = threadIdx.x;
     const int group = h % bonsai_key_groups;
     const int keys = bonsai_key_groups * bonsai_state;
     __shared__ float q[bonsai_state], k[bonsai_state], partials[8];
-    float qi = x[group * bonsai_state + i], ki = x[keys + group * bonsai_state + i];
-    float qnorm = fmaxf(sqrtf(bonsai_sum(qi * qi, partials)), eps);
-    float knorm = fmaxf(sqrtf(bonsai_sum(ki * ki, partials)), eps);
-    q[i] = qi / qnorm;
-    k[i] = ki / knorm;
-    __syncthreads();
-
-    const float rate = alpha[h] + dt[h];
-    const float decay = expf(a[h] * (rate > 20.f ? rate : log1pf(expf(rate))));
     float *s = state + h * bonsai_state * bonsai_state + i;
-    float prediction = 0;
-    for (int j = 0; j < bonsai_state; ++j)
-        prediction = fmaf(decay * s[j * bonsai_state], k[j], prediction);
-    const int col = h * bonsai_state + i;
-    const float correction = (x[2 * keys + col] - prediction) * sigmoid(beta[h]);
-    float result = 0;
-    for (int j = 0; j < bonsai_state; ++j) {
-        float next = fmaf(k[j], correction, decay * s[j * bonsai_state]);
-        s[j * bonsai_state] = next;
-        result = fmaf(next, q[j], result);
+    for (int token = 0; token < count; ++token) {
+        float qi = x[group * bonsai_state + i], ki = x[keys + group * bonsai_state + i];
+        float qnorm = fmaxf(sqrtf(bonsai_sum(qi * qi, partials)), eps);
+        float knorm = fmaxf(sqrtf(bonsai_sum(ki * ki, partials)), eps);
+        q[i] = qi / qnorm;
+        k[i] = ki / knorm;
+        __syncthreads();
+
+        const float rate = alpha[h] + dt[h];
+        const float decay = expf(a[h] * (rate > 20.f ? rate : log1pf(expf(rate))));
+        float prediction = 0;
+        for (int j = 0; j < bonsai_state; ++j)
+            prediction = fmaf(decay * s[j * bonsai_state], k[j], prediction);
+        const int col = h * bonsai_state + i;
+        const float correction = (x[2 * keys + col] - prediction) * sigmoid(beta[h]);
+        float result = 0;
+        for (int j = 0; j < bonsai_state; ++j) {
+            float next = fmaf(k[j], correction, decay * s[j * bonsai_state]);
+            s[j * bonsai_state] = next;
+            result = fmaf(next, q[j], result);
+        }
+        result *= rsqrtf((float)bonsai_state);
+        float rms = rsqrtf(bonsai_sum(result * result, partials) / bonsai_state + eps);
+        out[col] = result * rms * weight[i] * (z[col] * sigmoid(z[col]));
+        x += bonsai_qkv;
+        z += bonsai_value;
+        out += bonsai_value;
+        alpha += bonsai_value_heads;
+        beta += bonsai_value_heads;
     }
-    result *= rsqrtf((float)bonsai_state);
-    float rms = rsqrtf(bonsai_sum(result * result, partials) / bonsai_state + eps);
-    out[col] = result * rms * weight[i] * (z[col] * sigmoid(z[col]));
 }
 
 extern "C" __global__ void bonsai_split_q(float *q, float *gate, const float *packed) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= bonsai_heads * bonsai_head) return;
-    int source = i + i / bonsai_head * bonsai_head;
-    q[i] = packed[source];
-    gate[i] = packed[source + bonsai_head];
+    const int width = bonsai_heads * bonsai_head;
+    int source = blockIdx.y * 2 * width + i + i / bonsai_head * bonsai_head;
+    q[blockIdx.y * width + i] = packed[source];
+    gate[blockIdx.y * width + i] = packed[source + bonsai_head];
 }
 
 extern "C" __global__ void bonsai_rope_text(float *x, int position, float base) {
     int i = threadIdx.x;
-    float *head = x + blockIdx.x * bonsai_head;
-    float angle = position * powf(base, -2.f * i / bonsai_rope);
+    float *head = x + ((size_t)blockIdx.y * gridDim.x + blockIdx.x) * bonsai_head;
+    float angle = (position + (int)blockIdx.y) * powf(base, -2.f * i / bonsai_rope);
     float s, c;
     sincosf(angle, &s, &c);
     float a = head[i], b = head[i + bonsai_rope / 2];
@@ -1100,12 +1114,12 @@ extern "C" __global__ void bonsai_attention_merge(float *out, const float *parts
     out[col] = result / denom * sigmoid(gate[col]);
 }
 
-extern "C" __global__ void bonsai_swiglu(float *gate, const float *up) {
+extern "C" __global__ void bonsai_swiglu(float *gate, const float *up, int count) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < bonsai_ffn) gate[i] *= sigmoid(gate[i]) * up[i];
+    if (i < count * bonsai_ffn) gate[i] *= sigmoid(gate[i]) * up[i];
 }
 
-extern "C" __global__ void bonsai_residual(float *out, const float *update) {
+extern "C" __global__ void bonsai_residual(float *out, const float *update, int count) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < bonsai_width) out[i] += update[i];
+    if (i < count * bonsai_width) out[i] += update[i];
 }

@@ -104,7 +104,7 @@ static Options options(int argc, char **argv) {
     } else if (argc > 1 && !strcmp(argv[1], "bonsai")) {
         opt.bonsai = true;
         opt.context = 4096;
-        opt.batch = 1;
+        opt.batch = 64;
         ++i;
     } else if (argc > 1 && !strcmp(argv[1], "bench")) {
         opt.benchmark = true;
@@ -299,8 +299,7 @@ int main(int argc, char **argv) {
         if (is_bonsai && (opt.adaptive_kv || opt.blas_prefill || opt.profile || opt.record_experts))
             fail("This Bonsai backend uses GPU KV and does not support Inkling-specific options");
         if (!is_bonsai && opt.q4_kv) fail("--q4-kv requires Bonsai");
-        if (is_bonsai) opt.batch = 1;
-        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.q4_kv) : nullptr;
+        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.batch, opt.q4_kv) : nullptr;
         Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
         int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);
