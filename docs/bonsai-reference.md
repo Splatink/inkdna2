@@ -427,3 +427,45 @@ and advances the next text position by seven. The position test checks
 every row of square and rectangular inputs. End-to-end projector
 embeddings and decoder integration remain pending.
 [PrismML position reference](https://github.com/PrismML-Eng/llama.cpp/blob/43f31f400c66dd44ce52a044119db77c271fed06/tools/mtmd/mtmd.cpp#L2788)
+
+## Vision patch projection and reference fixture
+
+```bash
+./build.sh
+cc -O2 -std=c23 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_patch.c src/bonsai_image.c src/gguf.c src/common.c \
+    -lamdhip64 -lm -o "$out/verify-bonsai-patch"
+"$out/verify-bonsai-patch" "$projector" build/kernels.co
+```
+
+The HIP patch kernel sums the two temporal projections for a still
+image and adds the learned bias and interpolated absolute positions.
+It emits patch rows in 2 × 2 merge order. The GPU probe compared all
+96 patch rows of a 192 × 128 RGB fixture with direct FP64 accumulation
+using the supplied projector weights. The maximum absolute difference
+was 2.89e-6. The probe ran once during the 64K text benchmark, after
+its position-16,384 report, and took less than 0.1 s wall time.
+
+The same fixture can be used for a full-projector CPU reference dump
+with PrismML build 12220.
+
+```bash
+python3 - "$out/fixture.png" <<'PY'
+from PIL import Image
+from sys import argv
+
+w, h = 192, 128
+rgb = bytes(channel for y in range(h) for x in range(w)
+            for channel in ((x*3+y) % 256, (x+y*5) % 256, x^y))
+Image.frombytes("RGB", (w, h), rgb).save(argv[1])
+PY
+MTMD_DEBUG_EMBEDDINGS="$out/embeddings.bin" "$ref/llama-mtmd-cli" \
+    -m "$model" --mmproj "$projector" -ngl 0 --no-mmproj-offload -t 4 \
+    -c 512 -b 128 -ub 128 --temp 0 --image "$out/fixture.png" \
+    -p 'Describe the colors in one sentence.' -n 1
+```
+
+The reference dump has a two-int32 header holding 24 rows and 5,120
+features. Its FP32 payload contains 122,880 finite values with an RMS
+of 0.937251. InkDNA2's vision transformer and merger still need to
+produce the matching embedding rows.

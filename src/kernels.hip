@@ -1149,3 +1149,44 @@ extern "C" __global__ void bonsai_half_input(__half *out, const float *x, int co
     if (i < count) out[i] = __float2half_rn(x[i]);
 }
 #endif
+
+// One row per patch, in 2x2 merge order: TL, TR, BL, BR.
+extern "C" __global__ void bonsai_vision_patch(float *out, const float *rgb, int width, int height,
+                                                const float *temporal0, const float *temporal1,
+                                                const float *bias, const float *position) {
+    const int row = blockIdx.y, lane = threadIdx.x % wave;
+    const int feature = blockIdx.x * 4 + threadIdx.x / wave;
+    const int patches_x = width / bonsai_patch, patches_y = height / bonsai_patch;
+    const int block = row / 4, sub = row % 4;
+    const int px = 2 * (block % (patches_x / 2)) + sub % 2;
+    const int py = 2 * (block / (patches_x / 2)) + sub / 2;
+    enum { plane = bonsai_patch * bonsai_patch, kernel = 3 * plane };
+    const float *w0 = temporal0 + feature * kernel, *w1 = temporal1 + feature * kernel;
+    float sum0 = 0, sum1 = 0;
+    for (int i = lane; i < kernel; i += wave) {
+        const int x = px * bonsai_patch + i % bonsai_patch;
+        const int y = py * bonsai_patch + i % plane / bonsai_patch;
+        const float sample = rgb[((size_t)y * width + x) * 3 + i / plane];
+        sum0 = fmaf(sample, w0[i], sum0);
+        sum1 = fmaf(sample, w1[i], sum1);
+    }
+    sum0 = wave_sum(sum0);
+    sum1 = wave_sum(sum1);
+    if (lane != 0) return;
+
+    const float gx = px * ((float)(bonsai_vision_pos_side - 1) / (patches_x - 1));
+    const float gy = py * ((float)(bonsai_vision_pos_side - 1) / (patches_y - 1));
+    const int x0 = min(bonsai_vision_pos_side - 1, (int)gx);
+    const int y0 = min(bonsai_vision_pos_side - 1, (int)gy);
+    const int x1 = min(bonsai_vision_pos_side - 1, x0 + 1);
+    const int y1 = min(bonsai_vision_pos_side - 1, y0 + 1);
+    const float fx = gx - x0, fy = gy - y0;
+    const float *p = position + feature;
+    const float a = p[(y0 * bonsai_vision_pos_side + x0) * bonsai_vision_width];
+    const float b = p[(y0 * bonsai_vision_pos_side + x1) * bonsai_vision_width];
+    const float c = p[(y1 * bonsai_vision_pos_side + x0) * bonsai_vision_width];
+    const float d = p[(y1 * bonsai_vision_pos_side + x1) * bonsai_vision_width];
+    const float top = a + fx * (b - a), bottom = c + fx * (d - c);
+    out[(size_t)row * bonsai_vision_width + feature] =
+        ((sum0 + sum1) + bias[feature]) + (top + fy * (bottom - top));
+}
