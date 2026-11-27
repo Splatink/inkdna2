@@ -13,6 +13,10 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, octet GEMV | 65,536 | 2,048 / 64 | 1,024 | 182.83 | 26.04 |
 | InkDNA2, device-KV placement, early spill planner | 65,536 | 2,048 / 64 | 1,024 | 24.20 | 15.36 |
 | InkDNA2, staged FP32 KV across a full run | 65,536 | 65,408 / 128 | 1,024 | 108.48 | 2.92 |
+| InkDNA2, fused SiTU and DPP reductions | 65,536 | 2,048 / 64 | 1,024 | 189.90 | 26.27 |
+| InkDNA2, fused SiTU and DPP reductions | 65,536 | 2,048 / 64 | 2,048 | 192.43 | 26.27 |
+| InkDNA2, grouped attention | 65,536 | 12,288 / 64 | 1,024 | 166.66 | 25.43 |
+| InkDNA2, adaptive placement with forced spill at 8,192 | 65,536 | 12,288 / 64 | 1,024 | 176.57 | 24.88 |
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
@@ -38,4 +42,4 @@ Save one run per log and use `./tests/check-bench.py PATH` to check window cover
 
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
-All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
