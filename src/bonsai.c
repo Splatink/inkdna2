@@ -89,6 +89,10 @@ static void validate(const Gguf *g) {
     for (size_t i = 0; i < sizeof fields / sizeof *fields; ++i)
         if (gguf_u32(g, fields[i].key) != fields[i].value)
             fail("Unsupported Bonsai metadata value for %s", fields[i].key);
+    GgufArray rope = gguf_array(g, "qwen35.rope.dimension_sections", 5);
+    if (rope.count != 4 || gguf_array_u32(&rope) != 11 || gguf_array_u32(&rope) != 11 ||
+        gguf_array_u32(&rope) != 10 || gguf_array_u32(&rope) != 0)
+        fail("Unsupported Bonsai M-RoPE sections");
     if (!text_equal(gguf_text(g, "prism.hadamard.transform"), "normalized-sylvester-walsh-hadamard") ||
         !text_equal(gguf_text(g, "prism.hadamard.axis"), "input-last-dimension") ||
         !text_equal(gguf_text(g, "prism.hadamard.sign_mode"), "explicit") ||
@@ -184,7 +188,7 @@ void bonsai_weights_close(BonsaiWeights *w) {
 
 #define BONSAI_KERNELS(X) \
     X(bonsai_embedding) X(bonsai_rotate) X(vector_143) X(vector_0) X(tiled_143) X(tiled_0) X(norm) \
-    X(bonsai_conv_step) X(bonsai_delta) X(bonsai_split_q) X(bonsai_rope_text) \
+    X(bonsai_conv_step) X(bonsai_delta) X(bonsai_split_q) X(bonsai_rope_text) X(bonsai_rope_image) \
     X(bonsai_kv_store) X(bonsai_kv_store_q4) X(bonsai_attention) X(bonsai_attention_merge) X(bonsai_swiglu) X(bonsai_residual)
 #define ENUM(name) K_##name,
 enum { BONSAI_KERNELS(ENUM) kernel_count };
@@ -218,7 +222,7 @@ struct Bonsai {
 #endif
     hipModule_t module;
     hipFunction_t kernels[kernel_count];
-    int context, position, batch;
+    int context, position, rope_position, batch;
     int *token;
     uint8_t *cache;
     size_t cache_span;
@@ -401,15 +405,24 @@ static void delta_step(Bonsai *e, const BonsaiLayer *layer, int index, int count
     project(e, e->p, layer->delta.out, e->r, count);
 }
 
-static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count) {
+static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count, int columns, int image_at) {
     project(e, e->p, layer->full.q, e->r, count);
     project(e, e->k, layer->full.k, e->r, count);
     project(e, e->v, layer->full.v, e->r, count);
     ROWS(bonsai_split_q, GRID(bonsai_heads * bonsai_head, 128), count, 128, &e->q, &e->gate, &e->p);
     normalize(e, e->q, e->q, layer->full.q_norm, bonsai_heads, count);
     normalize(e, e->k, e->k, layer->full.k_norm, bonsai_kv_heads, count);
-    ROWS(bonsai_rope_text, bonsai_heads, count, bonsai_rope / 2, &e->q, &e->position, &e->weights->rope_base);
-    ROWS(bonsai_rope_text, bonsai_kv_heads, count, bonsai_rope / 2, &e->k, &e->position, &e->weights->rope_base);
+    if (columns) {
+        ROWS(bonsai_rope_image, bonsai_heads, count, bonsai_rope / 2,
+             &e->q, &e->rope_position, &e->weights->rope_base, &columns, &image_at);
+        ROWS(bonsai_rope_image, bonsai_kv_heads, count, bonsai_rope / 2,
+             &e->k, &e->rope_position, &e->weights->rope_base, &columns, &image_at);
+    } else {
+        ROWS(bonsai_rope_text, bonsai_heads, count, bonsai_rope / 2,
+             &e->q, &e->rope_position, &e->weights->rope_base);
+        ROWS(bonsai_rope_text, bonsai_kv_heads, count, bonsai_rope / 2,
+             &e->k, &e->rope_position, &e->weights->rope_base);
+    }
     mark(e, profile_projection);
     uint8_t *k = e->cache + index * 2 * e->cache_span, *v = k + e->cache_span;
     const int channels = bonsai_kv_heads * bonsai_head;
@@ -435,23 +448,14 @@ static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count)
     project(e, e->p, layer->full.out, e->r, count);
 }
 
-void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
-    if (count < 1 || count > e->batch || count > e->context - e->position)
-        fail("Bonsai context or batch exhausted");
-    for (int i = 0; i < count; ++i)
-        if ((unsigned)tokens[i] >= bonsai_vocab) fail("Invalid Bonsai token %d", tokens[i]);
+static void forward(Bonsai *e, int count, float *logits, int columns, int image_at) {
     BonsaiWeights *w = e->weights;
-    HIP(hipMemcpy(e->token, tokens, count * sizeof *tokens, hipMemcpyHostToDevice));
-    mark(e, profile_embedding);
-    ROWS(bonsai_embedding, GRID(bonsai_width, 128), count, 128, &w->embedding, &e->token, &e->p);
-    rotate(e, e->x, e->p, w->signs_width, bonsai_width, true, false, count);
-    mark(e, profile_embedding);
     int full = 0, delta = 0;
     for (int i = 0; i < bonsai_layers; ++i) {
         const BonsaiLayer *layer = &w->layers[i];
         normalize(e, e->n, e->x, layer->norm, 1, count);
         rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false, count);
-        if ((i + 1) % bonsai_full_interval == 0) full_step(e, layer, full++, count);
+        if ((i + 1) % bonsai_full_interval == 0) full_step(e, layer, full++, count, columns, image_at);
         else delta_step(e, layer, delta++, count);
         ELEMENTS(bonsai_residual, count * bonsai_width, &e->x, &e->p, &count);
 
@@ -477,6 +481,38 @@ void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
         HIP(hipDeviceSynchronize());
     }
     report_profile(e, count);
+}
+
+void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
+    if (count < 1 || count > e->batch || count > e->context - e->position)
+        fail("Bonsai context or batch exhausted");
+    for (int i = 0; i < count; ++i)
+        if ((unsigned)tokens[i] >= bonsai_vocab) fail("Invalid Bonsai token %d", tokens[i]);
+    BonsaiWeights *w = e->weights;
+    HIP(hipMemcpy(e->token, tokens, count * sizeof *tokens, hipMemcpyHostToDevice));
+    mark(e, profile_embedding);
+    ROWS(bonsai_embedding, GRID(bonsai_width, 128), count, 128, &w->embedding, &e->token, &e->p);
+    rotate(e, e->x, e->p, w->signs_width, bonsai_width, true, false, count);
+    mark(e, profile_embedding);
+    forward(e, count, logits, 0, 0);
+    e->rope_position += count;
+}
+
+void bonsai_submit_image(Bonsai *e, const float *device, int width, int height) {
+    if (!device || width <= 0 || height <= 0 || width > (e->context - e->position) / height)
+        fail("Bonsai image exceeds remaining context");
+    const int rows = width * height;
+    for (int at = 0; at < rows;) {
+        int count = rows - at;
+        if (count > e->batch) count = e->batch;
+        mark(e, profile_embedding);
+        HIP(hipMemcpy(e->x, device + (size_t)at * bonsai_width,
+                      (size_t)count * bonsai_width * sizeof(float), hipMemcpyDeviceToDevice));
+        mark(e, profile_embedding);
+        forward(e, count, nullptr, width, at);
+        at += count;
+    }
+    e->rope_position += width > height ? width : height;
 }
 
 int bonsai_position(const Bonsai *e) { return e->position; }

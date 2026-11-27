@@ -324,19 +324,27 @@ void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
     }
 }
 
-static void qwen_chat(Tokenizer *t, Text prompt, bool thinking, Tokens *out) {
+static void qwen_chat(Tokenizer *t, Text prompt, bool thinking, Tokens *out, size_t *image_at) {
     if (pcre2_match(t->trim, (PCRE2_SPTR)prompt.data, prompt.size, 0, 0, t->match, nullptr) != 2)
         fail("Cannot format Qwen chat prompt as UTF-8");
     const PCRE2_SIZE *range = pcre2_get_ovector_pointer(t->match);
     Text content = {prompt.data + range[2], range[3] - range[2]};
-    size_t size = sizeof("user\n") - 1 + content.size;
-    char *user = allocate(size, 1);
-    memcpy(user, "user\n", sizeof("user\n") - 1);
-    memcpy(user + sizeof("user\n") - 1, content.data, content.size);
     int start = special_id(t, "<|im_start|>");
     tokens_push(out, start);
-    tokenizer_encode(t, (Text){user, size}, out);
-    free(user);
+    if (image_at) {
+        tokenizer_encode(t, (Text){"user\n", sizeof("user\n") - 1}, out);
+        tokens_push(out, special_id(t, "<|vision_start|>"));
+        *image_at = out->count;
+        tokens_push(out, special_id(t, "<|vision_end|>"));
+        tokenizer_encode(t, content, out);
+    } else {
+        size_t size = sizeof("user\n") - 1 + content.size;
+        char *user = allocate(size, 1);
+        memcpy(user, "user\n", sizeof("user\n") - 1);
+        memcpy(user + sizeof("user\n") - 1, content.data, content.size);
+        tokenizer_encode(t, (Text){user, size}, out);
+        free(user);
+    }
     tokens_push(out, special_id(t, "<|im_end|>"));
     tokenizer_encode(t, (Text){"\n", 1}, out);
     tokens_push(out, start);
@@ -351,7 +359,7 @@ static void qwen_chat(Tokenizer *t, Text prompt, bool thinking, Tokens *out) {
 
 void tokenizer_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) {
     if (t->qwen35) {
-        qwen_chat(t, prompt, strcmp(effort, "0") != 0, out);
+        qwen_chat(t, prompt, strcmp(effort, "0") != 0, out, nullptr);
         return;
     }
     const char *end = "<|end_message|>";
@@ -366,6 +374,13 @@ void tokenizer_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) 
     tokens_push(out, special_id(t, text));
     tokenizer_encode(t, prompt, out);
     tokens_push(out, special_id(t, end));
+}
+
+size_t tokenizer_image_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) {
+    if (!t->qwen35) fail("Image prompts require the Qwen tokenizer");
+    size_t image_at;
+    qwen_chat(t, prompt, strcmp(effort, "0") != 0, out, &image_at);
+    return image_at;
 }
 
 Text tokenizer_piece(const Tokenizer *t, int token, bool special) {

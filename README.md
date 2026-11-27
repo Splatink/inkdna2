@@ -85,3 +85,16 @@ An `INK_ROCBLAS=1 ./build.sh` build also accepts `--blas-prefill`
 for Bonsai. This uses FP16 projection operands with FP32 accumulation
 on larger prompt batches. Its GPU scratch use and logit comparisons
 are recorded in the reference results.
+
+### Image prompts
+
+The Bonsai CLI accepts one PNG before the text of a single-turn chat
+prompt. Building the CLI requires libpng development headers.
+
+```sh
+./run.sh bonsai --image photo.png --effort none -p 'What is in the image?'
+```
+
+The matching Q8_0 projector is discovered under `~/.models`. Override
+it with `--mmproj PATH` or `INK_MMPROJ`. The decoder context includes
+one KV slot per merged visual patch, in addition to the text tokens.

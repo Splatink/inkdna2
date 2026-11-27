@@ -145,3 +145,7 @@ float *bonsai_vision_encode(const Gguf *g, const BonsaiImage *image, const char 
     HIP(hipModuleUnload(v.module));
     return out;
 }
+
+void bonsai_image_release(float *device) {
+    HIP(hipFree(device));
+}

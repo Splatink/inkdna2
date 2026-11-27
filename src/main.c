@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "bonsai.h"
+#include "bonsai_vision.h"
 #include "tokenizer.h"
 
 #include <dirent.h>
@@ -15,6 +16,7 @@
 
 typedef struct {
     const char *model, *kernels, *file, *prompt, *effort, *dump, *profile, *record_experts;
+    const char *image, *projector;
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
@@ -34,6 +36,8 @@ static void usage(FILE *out) {
         "  --effort LEVEL         none, minimal, low, medium, high, xhigh, or max (default high)\n"
         "  --temperature N        Sampling temperature (default 1, bench 0)\n"
         "  --seed N               Set the sampling seed\n"
+        "  --image PATH           Attach one PNG to a Bonsai chat prompt\n"
+        "  --mmproj PATH          Override the Bonsai vision projector\n"
         "  --model PATH           Override automatic GGUF discovery\n"
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
@@ -126,6 +130,8 @@ static Options options(int argc, char **argv) {
         else if (IS("--prompt") || IS("-p")) opt.prompt = VALUE();
         else if (IS("--file") || IS("-f")) opt.file = VALUE();
         else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
+        else if (IS("--image")) opt.image = VALUE();
+        else if (IS("--mmproj")) opt.projector = VALUE();
         else if (IS("--q4-kv")) opt.q4_kv = true;
         else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
         else if (IS("--batch")) opt.batch = number(VALUE(), 1, 4096);
@@ -259,11 +265,29 @@ static void report(const char *phase, int start, int count, double elapsed) {
             phase, start, start + count, count, elapsed, count / elapsed);
 }
 
+static Gguf open_projector(const char *path) {
+    if (!path) path = getenv("INK_MMPROJ");
+    if (path && *path) return gguf_open(path);
+    const char *home = getenv("HOME");
+    if (!home || !*home) fail("HOME is unset. Pass --mmproj PATH or set INK_MMPROJ");
+    const char suffix[] = "/.models/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf";
+    size_t size = strlen(home) + sizeof suffix;
+    char *automatic = allocate(size, 1);
+    snprintf(automatic, size, "%s%s", home, suffix);
+    Gguf projector = gguf_open(automatic);
+    free(automatic);
+    return projector;
+}
+
 int main(int argc, char **argv) {
     Options opt = options(argc, argv);
     char *discovered = opt.model && *opt.model ? nullptr : discover_model(opt.bonsai);
     Gguf g = gguf_open(discovered ? discovered : opt.model);
     free(discovered);
+    bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
+    if (opt.image && (!is_bonsai || opt.raw || opt.benchmark || opt.tokenize))
+        fail("--image requires a Bonsai chat run");
+    if (opt.projector && !opt.image) fail("--mmproj requires --image");
     Tokenizer *t = tokenizer_open(&g);
     char *interactive = nullptr;
     if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {
@@ -278,7 +302,9 @@ int main(int argc, char **argv) {
     Text prompt = opt.file ? read_prompt(opt.file) : opt.prompt ? (Text){opt.prompt, strlen(opt.prompt)} :
         opt.benchmark ? (Text){default_prompt, strlen(default_prompt)} : read_prompt("-");
     Tokens tokens = {};
-    if (opt.raw) tokenizer_encode(t, prompt, &tokens);
+    size_t image_at = 0;
+    if (opt.image) image_at = tokenizer_image_chat(t, prompt, opt.effort, &tokens);
+    else if (opt.raw) tokenizer_encode(t, prompt, &tokens);
     else tokenizer_chat(t, prompt, opt.effort, &tokens);
     if (!tokens.count) fail("Empty prompt");
     if (opt.tokenize) {
@@ -291,24 +317,45 @@ int main(int argc, char **argv) {
                 tokens_push(&tokens, tokens.data[i % source_count]);
             tokens.count = opt.bench_prompt;
         }
-        size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
+        BonsaiImage image = {};
+        Gguf projector = {};
+        if (opt.image) {
+            projector = open_projector(opt.projector);
+            image = bonsai_image_read_png(&projector, opt.image);
+        }
+        int image_rows = image.merged_width * image.merged_height;
+        size_t context_use = tokens.count + image_rows + (opt.benchmark ? opt.generate : 0);
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
-        bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
         if (is_bonsai && (opt.adaptive_kv || opt.profile || opt.record_experts))
             fail("This Bonsai backend uses GPU KV and does not support Inkling-specific options");
         if (!is_bonsai && opt.q4_kv) fail("--q4-kv requires Bonsai");
         Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.batch, opt.q4_kv, opt.blas_prefill) : nullptr;
         Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
+        float *visual = nullptr;
+        if (opt.image) {
+            double vision_start = seconds();
+            visual = bonsai_vision_encode(&projector, &image, opt.kernels);
+            fprintf(stderr, "Bonsai vision %dx%d, %d rows, %d M-RoPE positions, %.3f s\n",
+                    image.width, image.height, image_rows, bonsai_image_position_span(&image), seconds() - vision_start);
+            free(image.rgb);
+            gguf_close(&projector);
+        }
         int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
         double start = seconds(), window_start = start;
         int window = 0;
         int need_logits = opt.generate || opt.dump;
         for (int i = 0; i < (int)tokens.count;) {
+            if (visual && (size_t)i == image_at) {
+                bonsai_submit_image(bonsai, visual, image.merged_width, image.merged_height);
+                bonsai_image_release(visual);
+                visual = nullptr;
+            }
             int count = tokens.count - i;
+            if (visual && (size_t)(i + count) > image_at) count = (int)image_at - i;
             if (count > opt.batch) count = opt.batch;
             if (opt.benchmark && count > opt.report - (i - window)) count = opt.report - (i - window);
             bool last = i + count == (int)tokens.count;
@@ -323,7 +370,7 @@ int main(int argc, char **argv) {
                 window_start = now;
             }
         }
-        report("prefill", 0, tokens.count, seconds() - start);
+        report("prefill", 0, tokens.count + image_rows, seconds() - start);
         if (opt.dump) save_logits(opt.dump, logits, vocab);
         unsigned rng = opt.seed ? opt.seed : 1;
         double preparation = seconds();

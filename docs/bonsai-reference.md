@@ -491,3 +491,26 @@ both had 24 rows of 5,120 finite values. The cosine similarity was
 reference value was −49.5136. Decoder integration and a matched GPU
 reference comparison are pending. The standalone GPU probe overlapped
 the benchmark window after position 20,480 for about 0.33 s of wall time.
+
+## Decoder image admission and M-RoPE
+
+The CLI inserts the image rows between the vision start and end
+markers. Visual embeddings enter the decoder through device-to-device
+copies. The decoder retains a separate cache-slot counter for causal
+attention and a rotary cursor for the interleaved temporal, height, and
+width coordinates. The cursor advances by the larger merged-grid
+dimension after the image.
+
+```bash
+./build.sh
+cc -O2 -std=c23 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_image_rope.c src/bonsai_image.c src/gguf.c \
+    src/common.c -lamdhip64 -lm -o "$out/verify-bonsai-image-rope"
+"$out/verify-bonsai-image-rope" build/kernels.co
+```
+
+The HIP rotary probe crossed a visual grid row boundary and matched
+the FP64 calculation within 2.53e-7. Text tokenizer parity also passed.
+The first full image CLI run failed to allocate the text model while
+the 64K benchmark held its own copy in VRAM. End-to-end image response
+verification awaits an independent GPU run.

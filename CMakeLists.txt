@@ -9,12 +9,14 @@ option(INK_ROCBLAS "Enable FP32 rocBLAS prefill" OFF)
 find_program(INK_HIPCC NAMES hipcc HINTS ENV ROCM_PATH PATH_SUFFIXES bin REQUIRED)
 find_path(INK_HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS ENV ROCM_PATH PATH_SUFFIXES include REQUIRED)
 find_library(INK_HIP_RUNTIME amdhip64 HINTS ENV ROCM_PATH PATH_SUFFIXES lib lib64 REQUIRED)
+find_package(PNG REQUIRED)
 find_path(INK_PCRE2_INCLUDE_DIR pcre2.h REQUIRED)
 find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
 
 add_executable(inkdna2
     src/bonsai.c
     src/bonsai_image.c
+    src/bonsai_png.c
     src/bonsai_vision.c
     src/common.c
     src/engine.c
@@ -30,7 +32,7 @@ set_target_properties(inkdna2 PROPERTIES
 target_compile_definitions(inkdna2 PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
 target_compile_options(inkdna2 PRIVATE -Wall -Wextra)
 target_include_directories(inkdna2 PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}")
-target_link_libraries(inkdna2 PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" m)
+target_link_libraries(inkdna2 PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" PNG::PNG m)
 
 set(ink_hip_definitions)
 if(INK_ROCBLAS)

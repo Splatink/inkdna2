@@ -1005,6 +1005,21 @@ extern "C" __global__ void bonsai_rope_text(float *x, int position, float base) 
     head[i + bonsai_rope / 2] = a * s + b * c;
 }
 
+extern "C" __global__ void bonsai_rope_image(float *x, int position, float base, int columns, int start) {
+    int i = threadIdx.x;
+    float *head = x + ((size_t)blockIdx.y * gridDim.x + blockIdx.x) * bonsai_head;
+    int index = start + blockIdx.y;
+    // The checkpoint has interleaved temporal, height and width sections 11/11/10.
+    if (i % 3 == 1) position += index / columns;
+    if (i % 3 == 2) position += index % columns;
+    float angle = position * powf(base, -2.f * i / bonsai_rope);
+    float s, c;
+    sincosf(angle, &s, &c);
+    float a = head[i], b = head[i + bonsai_rope / 2];
+    head[i] = a * c - b * s;
+    head[i + bonsai_rope / 2] = a * s + b * c;
+}
+
 extern "C" __global__ void bonsai_kv_store(__half *k_cache, __half *v_cache, const float *k,
                                            const float *v, int position) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

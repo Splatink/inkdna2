@@ -26,6 +26,7 @@ void bonsai_weights_close(BonsaiWeights *weights);
 typedef struct Bonsai Bonsai;
 Bonsai *bonsai_open(const Gguf *model, const char *kernels, int context, int batch, bool q4, bool blas);
 void bonsai_submit(Bonsai *engine, const int *tokens, int count, float *logits);
+void bonsai_submit_image(Bonsai *engine, const float *device, int width, int height);
 int bonsai_position(const Bonsai *engine);
 void bonsai_close(Bonsai *engine);
 
