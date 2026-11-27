@@ -37,11 +37,15 @@ typedef struct BonsaiMtp BonsaiMtp;
 BonsaiMtp *bonsai_mtp_open(const Gguf *model, const char *kernels, int context, bool q4);
 // Input rows and the borrowed, normalized output row live on the GPU.
 const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position);
+void bonsai_mtp_append(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position);
 void bonsai_mtp_rewind(BonsaiMtp *draft, int position);
 void bonsai_mtp_close(BonsaiMtp *draft);
 
 typedef struct Bonsai Bonsai;
 Bonsai *bonsai_open(const Gguf *model, const char *kernels, int context, int batch, bool q4, bool blas);
+void bonsai_enable_mtp(Bonsai *engine, const Gguf *model, const char *kernels);
+void bonsai_mtp_sync(Bonsai *engine, const int *tokens, int count);
+int bonsai_mtp_propose(Bonsai *engine, int token, float *logits);
 void bonsai_submit(Bonsai *engine, const int *tokens, int count, float *logits);
 // Writes count vocabulary rows and saves the recurrent state after keep rows.
 void bonsai_verify_candidates(Bonsai *engine, const int *tokens, int count, int keep, float *logits);

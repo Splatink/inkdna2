@@ -98,3 +98,7 @@ prompt. Building the CLI requires libpng development headers.
 The matching Q8_0 projector is discovered under `~/.models`. Override
 it with `--mmproj PATH` or `INK_MMPROJ`. The decoder context includes
 one KV slot per merged visual patch, in addition to the text tokens.
+
+For the embedded draft head, pass `--mtp --temperature 0` on a Bonsai
+text run. Each speculative step proposes one token, verifies it with
+the main model, and reports accepted drafts at the end.

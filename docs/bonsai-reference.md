@@ -617,3 +617,23 @@ history values and 786,432 DeltaNet state values. The GPU probe ran
 alongside the original 64K benchmark. The checkpoint covers the
 recurrent kernels. End-to-end candidate acceptance and the numerical
 effects of batching trunk projections still need verification.
+
+## Greedy MTP CLI integration
+
+```bash
+./run.sh bonsai --mtp --temperature 0 --raw --context 512 --batch 32 \
+    -p 'The first ten positive integers are 1, 2, 3,' -n 16
+```
+
+The draft cache follows the prompt using the previous normalized trunk
+row and the current token embedding. During generation, the main
+model verifies the known token and one proposed continuation as a
+two-row batch. Rejection restores the recurrent prefix and keeps the
+verifier's next-token logits. Output is greedy text only.
+
+The standalone MTP probe confirms that the draft cache-only prompt
+path produces byte-identical subsequent features to a full draft
+step, with FP16 and Q4_0 KV. The trunk checkpoint probe still passes.
+The full model must be run after the original 64K benchmark releases
+VRAM to measure acceptance, check against plain generation and PrismML,
+and measure throughput.

@@ -258,6 +258,8 @@ typedef struct {
 
 struct Bonsai {
     BonsaiWeights *weights;
+    BonsaiMtp *draft;
+    float *pending_hidden;
     BonsaiProfile *profile;
 #ifdef INK_ROCBLAS
     rocblas_handle blas;
@@ -471,14 +473,16 @@ static void delta_step(Bonsai *e, const BonsaiLayer *layer, int index, int count
     project(e, e->p, layer->delta.out, e->r, count);
 }
 
-static const float *full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count, int columns, int image_at) {
+static const float *full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count, int columns, int image_at, bool kv_only) {
     const bool rotated = layer->full.q.type == ptq;
     const float *input = rotated ? e->r : e->n;
-    project(e, e->p, layer->full.q, input, count);
+    if (!kv_only) project(e, e->p, layer->full.q, input, count);
     project(e, e->k, layer->full.k, input, count);
     project(e, e->v, layer->full.v, input, count);
-    ROWS(bonsai_split_q, GRID(bonsai_heads * bonsai_head, 128), count, 128, &e->q, &e->gate, &e->p);
-    normalize(e, e->q, e->q, layer->full.q_norm, bonsai_heads, count);
+    if (!kv_only) {
+        ROWS(bonsai_split_q, GRID(bonsai_heads * bonsai_head, 128), count, 128, &e->q, &e->gate, &e->p);
+        normalize(e, e->q, e->q, layer->full.q_norm, bonsai_heads, count);
+    }
     normalize(e, e->k, e->k, layer->full.k_norm, bonsai_kv_heads, count);
     if (columns) {
         ROWS(bonsai_rope_image, bonsai_heads, count, bonsai_rope / 2,
@@ -486,7 +490,7 @@ static const float *full_step(Bonsai *e, const BonsaiLayer *layer, int index, in
         ROWS(bonsai_rope_image, bonsai_kv_heads, count, bonsai_rope / 2,
              &e->k, &e->rope_position, &e->rope_base, &columns, &image_at);
     } else {
-        ROWS(bonsai_rope_text, bonsai_heads, count, bonsai_rope / 2,
+        if (!kv_only) ROWS(bonsai_rope_text, bonsai_heads, count, bonsai_rope / 2,
              &e->q, &e->rope_position, &e->rope_base);
         ROWS(bonsai_rope_text, bonsai_kv_heads, count, bonsai_rope / 2,
              &e->k, &e->rope_position, &e->rope_base);
@@ -498,6 +502,7 @@ static const float *full_step(Bonsai *e, const BonsaiLayer *layer, int index, in
         ROWS(bonsai_kv_store_q4, 1, count, channels / 32, &k, &v, &e->k, &e->v, &e->position);
     else
         ROWS(bonsai_kv_store, GRID(channels, 128), count, 128, &k, &v, &e->k, &e->v, &e->position);
+    if (kv_only) return nullptr;
     for (int token = 0; token < count; token += bonsai_attention_rows) {
         int rows = count - token;
         if (rows > bonsai_attention_rows) rows = bonsai_attention_rows;
@@ -553,7 +558,8 @@ BonsaiMtp *bonsai_mtp_open(const Gguf *g, const char *kernels, int context, bool
     return draft;
 }
 
-const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position) {
+static const float *draft_step(BonsaiMtp *draft, const float *embedding, const float *hidden,
+                               int rope_position, bool kv_only) {
     Bonsai *e = &draft->core;
     BonsaiMtpWeights *w = draft->weights;
     BonsaiLayer *layer = &w->layer;
@@ -565,7 +571,9 @@ const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const flo
 
     int count = 1;
     normalize(e, e->n, e->x, layer->norm, 1, count);
-    const float *attention = full_step(e, layer, 0, count, 0, 0);
+    const float *attention = full_step(e, layer, 0, count, 0, 0, kv_only);
+    ++e->position;
+    if (kv_only) return nullptr;
     ELEMENTS(bonsai_residual, bonsai_width, &e->x, &attention, &count);
     normalize(e, e->n, e->x, layer->post_norm, 1, count);
     project(e, e->gate, layer->gate, e->n, count);
@@ -574,8 +582,15 @@ const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const flo
     project(e, e->p, layer->down, e->gate, count);
     ELEMENTS(bonsai_residual, bonsai_width, &e->x, &e->p, &count);
     normalize(e, e->out, e->x, w->output_norm, 1, count);
-    ++e->position;
     return e->out;
+}
+
+const float *bonsai_mtp_step(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position) {
+    return draft_step(draft, embedding, hidden, rope_position, false);
+}
+
+void bonsai_mtp_append(BonsaiMtp *draft, const float *embedding, const float *hidden, int rope_position) {
+    draft_step(draft, embedding, hidden, rope_position, true);
 }
 
 void bonsai_mtp_rewind(BonsaiMtp *draft, int position) {
@@ -600,7 +615,7 @@ static void forward(Bonsai *e, int count, float *logits, int columns, int image_
         normalize(e, e->n, e->x, layer->norm, 1, count);
         rotate(e, e->r, e->n, w->signs_width, bonsai_width, false, false, count);
         const float *attention = e->p;
-        if ((i + 1) % bonsai_full_interval == 0) attention = full_step(e, layer, full++, count, columns, image_at);
+        if ((i + 1) % bonsai_full_interval == 0) attention = full_step(e, layer, full++, count, columns, image_at, false);
         else delta_step(e, layer, delta++, count);
         ELEMENTS(bonsai_residual, count * bonsai_width, &e->x, &attention, &count);
 
@@ -681,6 +696,53 @@ const float *bonsai_hidden_row(const Bonsai *e, int row) {
     return e->x + (size_t)row * bonsai_width;
 }
 
+void bonsai_enable_mtp(Bonsai *e, const Gguf *g, const char *kernels) {
+    if (e->position || e->draft) fail("Enable Bonsai MTP before prefill");
+    e->draft = bonsai_mtp_open(g, kernels, e->context, e->q4);
+    e->pending_hidden = device_bytes(bonsai_width * sizeof(float));
+    HIP(hipMemset(e->pending_hidden, 0, bonsai_width * sizeof(float)));
+    fprintf(stderr, "Bonsai MTP uses one draft candidate, %.0f MiB draft weights and %.0f MiB draft KV\n",
+            e->draft->weights->bytes / 1048576.0, 2 * e->draft->core.cache_span / 1048576.0);
+}
+
+static const float *draft_embedding(Bonsai *e, int token) {
+    HIP(hipMemcpy(e->token, &token, sizeof token, hipMemcpyHostToDevice));
+    ELEMENTS(bonsai_embedding, bonsai_width, &e->weights->embedding, &e->token, &e->p);
+    rotate(e, e->r, e->p, e->weights->signs_width, bonsai_width, true, false, 1);
+    return e->r;
+}
+
+static void remember_hidden(Bonsai *e, int row) {
+    normalize(e, e->pending_hidden, bonsai_hidden_row(e, row), e->weights->norm, 1, 1);
+}
+
+void bonsai_mtp_sync(Bonsai *e, const int *tokens, int count) {
+    int start = e->position - e->last_count;
+    int next = e->draft->core.position;
+    if (count != e->last_count || next < start || next > e->position)
+        fail("Bonsai draft cache cannot synchronize with the last submission");
+    for (int i = next - start; i < count; ++i) {
+        if (i) remember_hidden(e, i - 1);
+        const float *embedding = draft_embedding(e, tokens[i]);
+        bonsai_mtp_append(e->draft, embedding, e->pending_hidden, start + i);
+    }
+    remember_hidden(e, count - 1);
+    HIP(hipDeviceSynchronize());
+}
+
+int bonsai_mtp_propose(Bonsai *e, int token, float *logits) {
+    if (e->draft->core.position != e->position) fail("Bonsai draft cache is out of sync");
+    const float *embedding = draft_embedding(e, token);
+    const float *row = bonsai_mtp_step(e->draft, embedding, e->pending_hidden, e->rope_position);
+    rotate(e, e->r, row, e->weights->signs_width, bonsai_width, false, false, 1);
+    project(e, e->out, e->weights->output, e->r, 1);
+    HIP(hipMemcpy(logits, e->out, bonsai_vocab * sizeof(float), hipMemcpyDeviceToHost));
+    int best = 0;
+    for (int i = 1; i < bonsai_vocab; ++i)
+        if (logits[i] > logits[best]) best = i;
+    return best;
+}
+
 void bonsai_submit_image(Bonsai *e, const float *device, int width, int height) {
     if (!device || width <= 0 || height <= 0 || width > (e->context - e->position) / height)
         fail("Bonsai image exceeds remaining context");
@@ -702,6 +764,10 @@ void bonsai_submit_image(Bonsai *e, const float *device, int width, int height) 
 int bonsai_position(const Bonsai *e) { return e->position; }
 
 void bonsai_close(Bonsai *e) {
+    if (e->draft) {
+        bonsai_mtp_close(e->draft);
+        HIP(hipFree(e->pending_hidden));
+    }
 #ifdef INK_ROCBLAS
     if (e->blas) {
         BLAS(rocblas_destroy_handle(e->blas));

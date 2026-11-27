@@ -41,6 +41,17 @@ int main(int argc, char **argv) {
         second = bonsai_mtp_step(draft, embedding, first, 1);
         HIP(hipMemcpy(replay, second, sizeof replay, hipMemcpyDeviceToHost));
         if (memcmp(pristine, replay, sizeof pristine)) fail("Draft replay differs after rewinding");
+
+        // The first speculative input can be retained from the real trunk instead of the draft output.
+        bonsai_mtp_rewind(draft, 0);
+        bonsai_mtp_step(draft, embedding, hidden, 0);
+        second = bonsai_mtp_step(draft, embedding, hidden, 1);
+        HIP(hipMemcpy(pristine, second, sizeof pristine, hipMemcpyDeviceToHost));
+        bonsai_mtp_rewind(draft, 0);
+        bonsai_mtp_append(draft, embedding, hidden, 0);
+        second = bonsai_mtp_step(draft, embedding, hidden, 1);
+        HIP(hipMemcpy(replay, second, sizeof replay, hipMemcpyDeviceToHost));
+        if (memcmp(pristine, replay, sizeof pristine)) fail("KV-only catch-up differs from a full draft step");
         printf("%s draft KV replay reproduced %d normalized features exactly\n", q4 ? "Q4_0" : "FP16", bonsai_width);
         bonsai_mtp_close(draft);
     }

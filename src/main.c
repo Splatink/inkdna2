@@ -20,7 +20,7 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, bonsai, q4_kv;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, bonsai, q4_kv, mtp;
 } Options;
 
 static void usage(FILE *out) {
@@ -42,6 +42,7 @@ static void usage(FILE *out) {
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
         "  --blas-prefill         Use prefill rocBLAS (FP32 Inkling, mixed Bonsai)\n"
+        "  --mtp                  Verify one embedded draft per greedy Bonsai step\n"
         "  --q4-kv                Use GPU Q4_0 K and V for Bonsai\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
@@ -132,6 +133,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
         else if (IS("--image")) opt.image = VALUE();
         else if (IS("--mmproj")) opt.projector = VALUE();
+        else if (IS("--mtp")) opt.mtp = true;
         else if (IS("--q4-kv")) opt.q4_kv = true;
         else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
         else if (IS("--batch")) opt.batch = number(VALUE(), 1, 4096);
@@ -287,6 +289,8 @@ int main(int argc, char **argv) {
     bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
     if (opt.image && (!is_bonsai || opt.raw || opt.benchmark || opt.tokenize))
         fail("--image requires a Bonsai chat run");
+    if (opt.mtp && (!is_bonsai || opt.image || opt.tokenize || opt.temperature != 0 || !opt.generate))
+        fail("--mtp requires greedy Bonsai text generation (--temperature 0)");
     if (opt.projector && !opt.image) fail("--mmproj requires --image");
     Tokenizer *t = tokenizer_open(&g);
     char *interactive = nullptr;
@@ -331,7 +335,8 @@ int main(int argc, char **argv) {
         if (is_bonsai && (opt.adaptive_kv || opt.profile || opt.record_experts))
             fail("This Bonsai backend uses GPU KV and does not support Inkling-specific options");
         if (!is_bonsai && opt.q4_kv) fail("--q4-kv requires Bonsai");
-        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.batch, opt.q4_kv, opt.blas_prefill) : nullptr;
+        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.mtp && opt.batch < 2 ? 2 : opt.batch, opt.q4_kv, opt.blas_prefill) : nullptr;
+        if (opt.mtp) bonsai_enable_mtp(bonsai, &g, opt.kernels);
         Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
         float *visual = nullptr;
@@ -344,7 +349,7 @@ int main(int argc, char **argv) {
             gguf_close(&projector);
         }
         int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);
-        float *logits = allocate(vocab, sizeof *logits);
+        float *logits = allocate((size_t)vocab * (opt.mtp ? 2 : 1), sizeof *logits);
         double start = seconds(), window_start = start;
         int window = 0;
         int need_logits = opt.generate || opt.dump;
@@ -362,6 +367,7 @@ int main(int argc, char **argv) {
             float *output = last && need_logits ? logits : nullptr;
             if (is_bonsai) bonsai_submit(bonsai, tokens.data + i, count, output);
             else engine_submit(e, tokens.data + i, count, output);
+            if (opt.mtp) bonsai_mtp_sync(bonsai, tokens.data + i, count);
             i += count;
             if (opt.benchmark && (i - window >= opt.report || last)) {
                 double now = seconds();
@@ -377,7 +383,7 @@ int main(int argc, char **argv) {
         if (!is_bonsai && engine_prepare_decode(e, opt.generate))
             fprintf(stderr, "Decode placement setup %.3f s\n", seconds() - preparation);
         start = window_start = seconds();
-        int decoded = 0, emitted = 0;
+        int decoded = 0, emitted = 0, drafted = 0, accepted = 0, output_count = 0;
         int prefill_end = is_bonsai ? bonsai_position(bonsai) : engine_position(e);
         window = 0;
         for (; emitted < opt.generate; ++emitted) {
@@ -388,10 +394,40 @@ int main(int argc, char **argv) {
                 if (piece.size) fwrite(piece.data, 1, piece.size, stdout);
                 fflush(stdout);
             }
+            ++output_count;
             if (prefill_end + decoded >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate)) break;
-            if (is_bonsai) bonsai_submit(bonsai, &token, 1, logits);
-            else engine_submit(e, &token, 1, logits);
-            ++decoded;
+            int steps = 1;
+            bool room = prefill_end + decoded + 1 < opt.context;
+            bool remaining = emitted + 1 < opt.generate;
+            bool inside_window = !opt.benchmark || decoded - window + 1 < opt.decode_report;
+            if (opt.mtp && room && remaining && inside_window) {
+                int proposal = bonsai_mtp_propose(bonsai, token, logits + vocab);
+                int candidates[] = {token, proposal};
+                ++drafted;
+                bonsai_verify_candidates(bonsai, candidates, 2, 1, logits);
+                int verified = sample(logits, vocab, 0, &rng);
+                if (verified == proposal && (opt.benchmark || !tokenizer_stop(t, proposal))) {
+                    ++accepted;
+                    ++emitted;
+                    ++output_count;
+                    steps = 2;
+                    if (!opt.benchmark) {
+                        Text piece = tokenizer_piece(t, proposal, opt.special);
+                        if (piece.size) fwrite(piece.data, 1, piece.size, stdout);
+                        fflush(stdout);
+                    }
+                    memcpy(logits, logits + vocab, (size_t)vocab * sizeof *logits);
+                } else {
+                    bonsai_reject_candidates(bonsai);
+                }
+                bonsai_mtp_sync(bonsai, candidates, steps);
+            } else if (is_bonsai) {
+                bonsai_submit(bonsai, &token, 1, logits);
+                if (opt.mtp) bonsai_mtp_sync(bonsai, &token, 1);
+            } else {
+                engine_submit(e, &token, 1, logits);
+            }
+            decoded += steps;
             if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
                 double now = seconds();
                 report("decode-window", prefill_end + window, decoded - window, now - window_start);
@@ -400,6 +436,7 @@ int main(int argc, char **argv) {
             }
         }
         if (decoded) report("decode", prefill_end, decoded, seconds() - start);
+        if (opt.mtp) fprintf(stderr, "Bonsai MTP accepted %d of %d drafts, %d emitted tokens\n", accepted, drafted, output_count);
         if (!opt.benchmark && opt.generate) putchar('\n');
         free(logits);
         if (is_bonsai) bonsai_close(bonsai);
