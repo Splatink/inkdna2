@@ -450,6 +450,63 @@ extern "C" __global__ void attention_parts(float *partial, Cache cache, const fl
     }
 }
 
+extern "C" __global__ void attention_decode_gqa(float *partial, Cache cache, const float *q, const float *bias,
+                                                const float *sinks, const int *position, int offset, int window) {
+    enum { group_size = heads / kv_heads };
+    const int kv_head = blockIdx.x, split = blockIdx.z, lane = threadIdx.x;
+    const int pos = *position + offset;
+    const int first = split * span, end = min(pos + 1, first + span);
+    float query[group_size][4], numerator[group_size][4] = {{0}};
+    float high[group_size], total[group_size];
+
+    #pragma unroll
+    for (int h = 0; h < group_size; ++h) {
+        int head = kv_head * group_size + h;
+        #pragma unroll
+        for (int d = 0; d < 4; ++d) query[h][d] = q[head * head_dim + lane + d * wave];
+        high[h] = split ? -INFINITY : sinks[head];
+        total[h] = split ? 0.f : 1.f;
+    }
+    for (int key = first; key < end; ++key) {
+        const float *p = cache_row(cache, key, kv_head) + lane;
+        float k[4], v[4];
+        #pragma unroll
+        for (int d = 0; d < 4; ++d) {
+            k[d] = p[d * wave];
+            v[d] = p[head_dim + d * wave];
+        }
+        const int distance = pos - key;
+        #pragma unroll
+        for (int h = 0; h < group_size; ++h) {
+            float dot = 0;
+            #pragma unroll
+            for (int d = 0; d < 4; ++d) dot = fmaf(query[h][d], k[d], dot);
+            dot = wave_sum(dot) * 0.08838834764831845f;
+            const int head = kv_head * group_size + h;
+            if (distance < extent) dot += bias[head * extent + distance];
+            const bool larger = dot > high[h];
+            const float p = expf(-fabsf(dot - high[h]));
+            const float a = larger ? p : 1.f;
+            const float b = larger ? 1.f : p;
+            #pragma unroll
+            for (int d = 0; d < 4; ++d) numerator[h][d] = fmaf(b, v[d], numerator[h][d] * a);
+            total[h] = fmaf(total[h], a, b);
+            high[h] = fmaxf(high[h], dot);
+        }
+    }
+    #pragma unroll
+    for (int h = 0; h < group_size; ++h) {
+        int head = kv_head * group_size + h;
+        float *out = partial + ((size_t)head * gridDim.z + split) * part_size;
+        #pragma unroll
+        for (int d = 0; d < 4; ++d) out[d * wave + lane] = numerator[h][d];
+        if (!lane) {
+            out[head_dim] = high[h];
+            out[head_dim + 1] = total[h];
+        }
+    }
+}
+
 __device__ static float wave_max(float value) {
     for (int offset = wave / 2; offset; offset /= 2)
         value = fmaxf(value, __shfl_down(value, offset, wave));
@@ -577,3 +634,31 @@ extern "C" __global__ void attention_merge(float *output, const float *partial, 
     output[row * head_dim + col] = sum / total;
 }
 
+
+extern "C" __global__ void attention_merge_long(float *output, const float *partial, int splits) {
+    int row = blockIdx.x, col = threadIdx.x;
+    int wave_id = col / wave;
+    const float *parts = partial + (size_t)row * splits * part_size;
+    __shared__ float maximum[4], normalizer[4];
+    extern __shared__ float factors[];
+    float high = -INFINITY;
+    for (int z = col; z < splits; z += head_dim) high = fmaxf(high, parts[z * part_size + head_dim]);
+    high = wave_max(high);
+    if (col % wave == 0) maximum[wave_id] = high;
+    __syncthreads();
+    high = fmaxf(fmaxf(maximum[0], maximum[1]), fmaxf(maximum[2], maximum[3]));
+    float total = 0;
+    for (int z = col; z < splits; z += head_dim) {
+        const float *p = parts + z * part_size;
+        float scale = expf(p[head_dim] - high);
+        factors[z] = scale;
+        total = fmaf(scale, p[head_dim + 1], total);
+    }
+    total = wave_sum(total);
+    if (col % wave == 0) normalizer[wave_id] = total;
+    __syncthreads();
+    total = (normalizer[0] + normalizer[1]) + (normalizer[2] + normalizer[3]);
+    float sum = 0;
+    for (int z = 0; z < splits; ++z) sum = fmaf(parts[z * part_size + col], factors[z], sum);
+    output[row * head_dim + col] = sum / total;
+}

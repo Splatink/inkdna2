@@ -39,7 +39,7 @@ typedef struct {
 #define KERNELS(X) \
     X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
     X(add) X(gate_attention) X(route) X(situ) X(combine) X(save_kv) X(relative_scores) \
-    X(attention_parts) X(attention_prefill) X(attention_merge)
+    X(attention_parts) X(attention_decode_gqa) X(attention_prefill) X(attention_merge) X(attention_merge_long)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
 #undef ENTRY
@@ -53,7 +53,7 @@ struct Engine {
     Profile *profile;
     hipGraphExec_t decode_graph;
     int graph_splits;
-    bool enable_graph;
+    bool enable_graph, enable_gqa_decode;
     int *position_gpu, *position_host;
     float *logits_host;
     hipFunction_t kernels[kernel_count], mat[4][43];
@@ -445,38 +445,43 @@ static void allocate_sequence(Engine *e, bool require_full) {
     // Retry the contiguous allocation in smaller steps before mapping the tail.
     size_t available, total;
     HIP(hipMemGetInfo(&available, &total));
-    const size_t bytes_per_position = full_count * row_floats * sizeof(float);
+    const size_t row_bytes = row_floats * sizeof(float);
     const size_t reserve = 448ul << 20;
     const size_t usable = available > reserve ? available - reserve : 0;
-    int resident = require_full ? e->capacity : min_i(e->capacity, usable / bytes_per_position);
+    const int budget_rows = usable / row_bytes;
+    const int stage_limit = (384ul << 20) / row_bytes;
+    bool allow_stage = !require_full && e->max_batch >= 8 && !getenv("INK_NO_KV_STAGE");
+    int resident = require_full ? e->capacity : min_i(e->capacity, budget_rows / full_count);
+    if (allow_stage && resident < e->capacity && budget_rows > e->capacity) {
+        int shared = (budget_rows - e->capacity) / (full_count - 1);
+        resident = e->capacity - shared <= stage_limit ? shared : (budget_rows - stage_limit) / full_count;
+    }
+    const char *override = getenv("INK_KV_DEVICE_TOKENS");
+    if (!require_full && override) {
+        char *end;
+        long value = strtol(override, &end, 10);
+        if (end == override || *end || value < 1 || value > e->capacity) fail("Invalid INK_KV_DEVICE_TOKENS");
+        resident = min_i(resident, value);
+    }
     void *raw = nullptr;
+    int stage_rows = 0;
     while (resident > 0) {
-        hipError_t error = hipMalloc(&raw, (size_t)resident * bytes_per_position);
+        stage_rows = allow_stage ? min_i(e->capacity - resident, stage_limit) : 0;
+        size_t bytes = ((size_t)resident * full_count + stage_rows) * row_bytes;
+        hipError_t error = hipMalloc(&raw, bytes);
         if (error == hipSuccess) break;
-        if (require_full) hip_check(error, "Full device KV allocation");
-        if (error != hipErrorOutOfMemory) hip_check(error, "Full-attention KV allocation");
+        if (require_full || error != hipErrorOutOfMemory) hip_check(error, "Full-attention KV allocation");
         (void)hipGetLastError();
         resident -= min_i(resident, 2048);
     }
     if (!resident) fail("No VRAM available for full-attention KV");
     float *device = keep_gpu(e, raw, false);
-    size_t tail_rows = (size_t)(e->capacity - resident) * row_floats;
-    if (tail_rows && e->max_batch >= 8 && !getenv("INK_NO_KV_STAGE")) {
-        size_t desired = tail_rows * sizeof(float);
-        size_t ceiling = 320ul << 20;
-        if (desired > ceiling) desired = ceiling;
-        void *stage = nullptr;
-        hipError_t error = hipMalloc(&stage, desired);
-        if (error == hipSuccess) {
-            e->kv_stage = keep_gpu(e, stage, false);
-            e->kv_stage_bytes = desired;
-            fprintf(stderr, "Prefill KV staging %zu MiB\n", desired >> 20);
-        } else if (error == hipErrorOutOfMemory) {
-            (void)hipGetLastError();
-        } else {
-            hip_check(error, "KV staging allocation");
-        }
+    if (stage_rows) {
+        e->kv_stage = device + (size_t)resident * full_count * row_floats;
+        e->kv_stage_bytes = (size_t)stage_rows * row_bytes;
+        fprintf(stderr, "Prefill KV staging %zu MiB\n", e->kv_stage_bytes >> 20);
     }
+    size_t tail_rows = (size_t)(e->capacity - resident) * row_floats;
     void *host_base = nullptr;
     if (tail_rows) HIP(hipHostMalloc(&host_base, tail_rows * full_count * sizeof(float), hipHostMallocMapped));
     float *host = host_base ? keep_gpu(e, host_base, true) : nullptr;
@@ -597,13 +602,24 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
         LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
                &e->bias, &rel_slice, (void *)&l->rel_bias);
         if (count == 1) {
-            LAUNCH(attention_parts, heads, 1, splits, wave, 1,
-                   &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+            if (!window && splits >= 64 && e->enable_gqa_decode) {
+                LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1,
+                       &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+            } else {
+                LAUNCH(attention_parts, heads, 1, splits, wave, 1,
+                       &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+            }
         } else {
             LAUNCH(attention_prefill, kv_heads, GRID(count, query_tile), splits, 128, 1,
                    &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window, &count);
         }
-        LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials, &splits);
+        if (splits >= 64) {
+            void *args[] = {&slice_result, &e->partials, &splits};
+            HIP(hipModuleLaunchKernel(e->kernels[K_attention_merge_long], count * heads, 1, 1, head_dim, 1, 1,
+                                      splits * sizeof(float), e->stream, args, nullptr));
+        } else {
+            LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials, &splits);
+        }
     }
     mark(e, PROFILE_ATTN_SCORES);
     const float *gate = multiply(e, l->gate, input[0]);
@@ -718,6 +734,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->embedding_stage = GPU(uint8_t, embedding_bytes);
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
     const char *graph = getenv("INK_GRAPH");
+    e->enable_gqa_decode = !getenv("INK_NO_GQA_DECODE");
     e->enable_graph = !e->profile && (!graph || strcmp(graph, "0"));
     e->position_gpu = GPU(int, 1);
     HIP(hipHostMalloc((void **)&e->position_host, sizeof(int), hipHostMallocDefault));
