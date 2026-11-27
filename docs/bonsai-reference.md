@@ -62,9 +62,8 @@ PY
 The reference encoded 49 image tokens and answered `Red` after an empty
 thinking block. It logged warnings about non-consecutive positions at the
 image and following text boundaries. Projector outputs and visual
-positions still need exact comparisons. The standalone speculative CLI
-required a separate draft model, and the server could not bind its socket
-in the sandbox. Embedded MTP verification is pending.
+positions still need exact comparisons. The CPU server check below
+verifies the external runtime’s embedded MTP path.
 
 ## Packed weight decoding on RDNA 2
 
@@ -377,3 +376,33 @@ so a four-row launch spans both sides of an attention tile boundary.
 It also retained byte-identical logits and greedy text. At the full
 262,144-position allocation, the batch-83 Q4_0 rocBLAS run used 610 MiB
 of explicit scratch and reproduced its 512-position logit dump.
+
+## Filled 64K acceptance run
+
+```bash
+INK_ROCBLAS=1 ./build.sh
+./run.sh bench --model "$model" --blas-prefill --q4-kv --context 65536 \
+    --file LICENSE --prompt-tokens 65408 --batch 512 --report-every 4096 \
+    -n 128 --decode-report-every 32 > "$out/bonsai-64k.log" 2>&1
+./tests/check-bench.py "$out/bonsai-64k.log"
+```
+
+The run starts from empty context, uses 65,408 input tokens and performs
+128 greedy single-token decode evaluations to reach position 65,536.
+The checker reports the whole-phase average and checks every prefill
+and decode window against the respective throughput target.
+
+## Embedded MTP reference
+
+```bash
+./tests/verify-prism-mtp.py "$out/prism-mtp"
+```
+
+This runs the PrismML server on loopback once with plain decoding and
+once with embedded MTP. It saves each response and server log. Both
+runs used the installed model, CPU inference with four threads, a
+15-token raw prompt from empty context, batch limit 32, FP16 K and V,
+and 16 emitted greedy tokens. The MTP run drafted up to three tokens
+per step. It accepted 11 of 12 drafts and emitted exactly the same
+16 token IDs as plain decoding. This is an external reference for
+future InkDNA2 MTP verification.
