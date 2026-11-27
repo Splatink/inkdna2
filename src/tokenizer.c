@@ -297,7 +297,10 @@ static void encode_piece(const Tokenizer *t, Text input, Tokens *out) {
 
 void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
     for (size_t at = 0; at < source.size;) {
-        int status = pcre2_match(t->regex, (PCRE2_SPTR)source.data, source.size, at, PCRE2_ANCHORED, t->match, nullptr);
+        // An offset of zero validates the complete input. Later matches
+        // start at already-validated codepoint boundaries.
+        uint32_t flags = PCRE2_ANCHORED | (at ? PCRE2_NO_UTF_CHECK : 0);
+        int status = pcre2_match(t->regex, (PCRE2_SPTR)source.data, source.size, at, flags, t->match, nullptr);
         if (status < 0) fail("Cannot tokenize UTF-8 at byte %zu (PCRE2 %d)", at, status);
         const PCRE2_SIZE *range = pcre2_get_ovector_pointer(t->match);
         if (range[0] != at || range[1] <= at) fail("Tokenizer stopped at byte %zu", at);
