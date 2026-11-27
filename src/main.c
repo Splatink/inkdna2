@@ -20,7 +20,7 @@ typedef struct {
 static void usage(FILE *out) {
     fputs(
         "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
-        "Usage: ./run.sh [64k|64k-low-scratch|64k-long] -p TEXT [options]\n"
+        "Usage: ./run.sh [64k|64k-low-scratch|64k-long|64k-fast] -p TEXT [options]\n"
         "       ./run.sh bench --prompt-tokens COUNT [options]\n"
         "       ./run.sh tokenize --raw -p TEXT\n\n"
         "  -p, --prompt TEXT       Text prompt\n"
@@ -90,6 +90,11 @@ static Options options(int argc, char **argv) {
         ++i;
     } else if (argc > 1 && !strcmp(argv[1], "64k-long")) {
         opt.adaptive_kv = true;
+        ++i;
+    } else if (argc > 1 && !strcmp(argv[1], "64k-fast")) {
+        opt.adaptive_kv = true;
+        opt.blas_prefill = true;
+        opt.batch = 4096;
         ++i;
     } else if (argc > 1 && !strcmp(argv[1], "bench")) {
         opt.benchmark = true;

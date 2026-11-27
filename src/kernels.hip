@@ -2,8 +2,7 @@
 #include "kernel_types.h"
 #include "quant_device.h"
 
-// The first exchange crosses the two 16-lane rows. The remaining
-// tree stages use RDNA data-parallel primitives within each row.
+// RDNA data-parallel row shifts reduce the values within each 16-lane row.
 __device__ inline float row_sum(float value) {
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x108, 0xf, 0xf, true));
     value += __uint_as_float(__builtin_amdgcn_mov_dpp(__float_as_uint(value), 0x104, 0xf, 0xf, true));
@@ -279,7 +278,7 @@ extern "C" __global__ void control_input(float *out, const float *activation, co
     }
 }
 
-extern "C" __global__ void control_single(float *out, const float *message, const float *latent,
+extern "C" __global__ void control_single(float *out, const float *source, const float *message, const float *latent,
                                           Matrix gain, Matrix forget) {
     int row = blockIdx.x * 4 + threadIdx.x / wave;
     int lane = threadIdx.x % wave;
@@ -287,12 +286,12 @@ extern "C" __global__ void control_single(float *out, const float *message, cons
     const float *f = (const float *)matrix_row(forget, 0, row, 0);
     float prediction = wave_sum(g[lane] * latent[lane] + g[lane + wave] * latent[lane + wave]);
     float retention = wave_sum(f[lane] * latent[lane] + f[lane + wave] * latent[lane + wave]);
-    if (!lane) out[row] = (1.f - tanhf(retention)) * out[row] + tanhf(prediction) * message[row];
+    if (!lane) out[row] = (1.f - tanhf(retention)) * source[row] + tanhf(prediction) * message[row];
 }
 
-extern "C" __global__ void control_output(float *out, const float *message, const float *gain, const float *forget, int elements) {
+extern "C" __global__ void control_output(float *out, const float *source, const float *message, const float *gain, const float *forget, int elements) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < elements) out[i] = (1.f - tanhf(forget[i])) * out[i] + tanhf(gain[i]) * message[i];
+    if (i < elements) out[i] = (1.f - tanhf(forget[i])) * source[i] + tanhf(gain[i]) * message[i];
 }
 
 __device__ inline float conv_value(const float *in, const float *coeff, const float *dynamic,

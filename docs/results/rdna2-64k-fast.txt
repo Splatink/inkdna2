@@ -1,0 +1,35 @@
+Engine commit d3001bd (C23 host, wave32 HIP, FP32 rocBLAS prefill)
+Radeon RX 6750 XT, 12 GiB, PCIe 3.0 x16, i7-10700
+./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 --context 65536 --prompt-tokens 65408 --batch 4096 --report-every 4096 -n 128
+
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 8469 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 434 MiB
+FP32 full-attention cache per visit 9910 device tokens, 55626 mapped host tokens
+prefill-window [0,4096) 4096 tokens 9.153 s 447.50 tokens/s
+prefill-window [4096,8192) 4096 tokens 10.191 s 401.91 tokens/s
+prefill-window [8192,12288) 4096 tokens 10.613 s 385.96 tokens/s
+prefill-window [12288,16384) 4096 tokens 11.003 s 372.27 tokens/s
+prefill-window [16384,20480) 4096 tokens 12.471 s 328.44 tokens/s
+prefill-window [20480,24576) 4096 tokens 12.666 s 323.39 tokens/s
+prefill-window [24576,28672) 4096 tokens 13.560 s 302.07 tokens/s
+prefill-window [28672,32768) 4096 tokens 14.251 s 287.42 tokens/s
+prefill-window [32768,36864) 4096 tokens 15.020 s 272.71 tokens/s
+prefill-window [36864,40960) 4096 tokens 15.593 s 262.67 tokens/s
+prefill-window [40960,45056) 4096 tokens 19.849 s 206.36 tokens/s
+prefill-window [45056,49152) 4096 tokens 17.045 s 240.30 tokens/s
+prefill-window [49152,53248) 4096 tokens 17.963 s 228.03 tokens/s
+prefill-window [53248,57344) 4096 tokens 18.884 s 216.90 tokens/s
+prefill-window [57344,61440) 4096 tokens 20.006 s 204.74 tokens/s
+prefill-window [61440,65408) 3968 tokens 20.237 s 196.08 tokens/s
+prefill [0,65408) 65408 tokens 238.504 s 274.24 tokens/s
+Expert staging 87 MiB
+Weights 7149 MiB VRAM, 1319 MiB mapped host
+FP32 cache moved to VRAM for decode
+Decode placement setup 2.347 s
+decode-window [65408,65440) 32 tokens 1.651 s 19.39 tokens/s
+decode-window [65440,65472) 32 tokens 1.512 s 21.16 tokens/s
+decode-window [65472,65504) 32 tokens 1.517 s 21.09 tokens/s
+decode-window [65504,65536) 32 tokens 1.518 s 21.08 tokens/s
+decode [65408,65536) 128 tokens 6.198 s 20.65 tokens/s

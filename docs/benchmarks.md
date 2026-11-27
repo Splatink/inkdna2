@@ -23,6 +23,8 @@ Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10
 | InkDNA2, adaptive KV with FP32 rocBLAS dense prefill | 65,536 | 65,408 / 128 | 1,024 | 150.26 | 18.14 |
 | InkDNA2, FP32 BLAS prefill with grouped experts | 65,536 | 2,048 / 64 | 1,024 | 303.10 | 27.59 |
 | InkDNA2, FP32 BLAS prefill with grouped experts | 65,536 | 2,048 / 64 | 2,048 | 388.86 | 27.67 |
+| InkDNA2, FP32 BLAS and bounded sliding ring | 65,536 | 4,096 / 64 | 4,096 | 446.19 | 27.50 |
+| InkDNA2, FP32 BLAS and adaptive KV across a full run | 65,536 | 65,408 / 128 | 4,096 | 274.24 | 20.65 |
 
 The original engine's result comes from its chat CLI using its q8_0 KV profile and is a point of reference. InkDNA2 uses FP32 KV. The raw prompt, sample policy, and timing windows also differ. InkDNA2 cleared 25 tokens/s for both 32-token decode windows after 2,048 tokens. The sustained 64K targets are still open.
 
@@ -36,7 +38,9 @@ The adaptive run used the same text and step counts. Prefill windows went from 1
 
 The dense rocBLAS run on the same full input measured 221.04 tokens/s in its first window and 111.21 in its last. Decode placement took 2.413 seconds. Decode windows ranged from 17.17 to 19.77 tokens/s. See [rdna2-64k-dense-blas.txt](results/rdna2-64k-dense-blas.txt).
 
-An isolated full-attention probe using synthetic FP32 inputs measured 1.414 ms per layer for one query at 65,536 positions with grouped decode and 1.441 ms with separate query heads. With 32 queries, the prefill tile took 16.964 ms per layer against 23.709 ms for separate query heads. An independent FP32 BLAS probe took 12.314 ms against 16.913 ms for the native tile at the same dimensions, with maximum absolute output difference 1.26e-8.
+The 4,096-token-batch run with FP32 BLAS for dense projections, experts, and full attention used the same full input. Its first prefill window reached 447.50 tokens/s, and its last reached 196.08 tokens/s. Decode setup took 2.347 seconds. Its 32-token decode windows ranged from 19.39 to 21.16 tokens/s. See [rdna2-64k-fast.txt](results/rdna2-64k-fast.txt).
+
+An isolated full-attention probe using synthetic FP32 inputs measured 1.414 ms per layer for one query at 65,536 positions with grouped decode and 1.441 ms with separate query heads. With 32 queries, the prefill tile took 16.964 ms per layer against 23.709 ms for separate query heads. An independent FP32 BLAS probe took 12.314 ms against 16.913 ms for the native tile at the same dimensions, with maximum absolute output difference 1.26e-8. A follow-up probe kept the score workspace fixed by splitting the KV heads into groups. With 32, 64, and 128 queries, it measured 12.311, 22.587, and 44.560 ms per layer respectively. The production path in the recorded full run used 32 queries per slice.
 
 ## Measurement method
 
@@ -44,8 +48,8 @@ Bench mode repeats or truncates an input token stream to the requested prompt le
 
 ```sh
 ./run.sh bench --prompt-tokens 1024 --batch 1024 -n 64
-./run.sh bench --adaptive-kv --file /usr/share/common-licenses/GPL-3 \
-  --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
+./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
+  --prompt-tokens 65408 --batch 4096 -n 128 --report-every 4096 --decode-report-every 32
 ```
 
 Save one run per log and use `./tests/check-bench.py PATH` to check window coverage and minimum rates. Use a clean GPU when measuring. `INK_PROFILE=1` adds GPU timing events and disables replay for attribution. Use ordinary bench mode for throughput numbers. `INK_GRAPH=0` disables replay for an A/B comparison.
@@ -54,4 +58,4 @@ Save one run per log and use `./tests/check-bench.py PATH` to check window cover
 
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
-All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. At 9,280 tokens, the optional dense and attention path matched the greedy token with correlation 0.99985 and logit RMSE 0.0678. This run included a forced KV spill at 8,192 positions. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. At 9,280 tokens, the optional dense and attention path matched the greedy token with correlation 0.99985 and logit RMSE 0.0678. This run included a forced KV spill at 8,192 positions. A 1,568-token prompt crossing the sliding-window wrap produced bitwise-identical logits with 128-token and 1,568-token microbatches. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.

@@ -736,26 +736,31 @@ static float *multiply(Engine *e, Matrix m, const float *x) {
     return out;
 }
 
+static void convolve_into(Engine *e, float *out, const float *x, const float *coeff,
+                          const float *dynamic, float *history, int dim) {
+    LAUNCH(convolve, GRID(dim, 128), e->n, 1, 128, 1, &out, &x, &coeff, &dynamic, &history, &dim, &e->n);
+    if (e->n > 1) ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
+}
+
 static float *convolution(Engine *e, const float *x, const float *coeff, const float *dynamic,
                           float *history, int dim) {
     float *out = TEMP(e->n * dim);
-    LAUNCH(convolve, GRID(dim, 128), e->n, 1, 128, 1, &out, &x, &coeff, &dynamic, &history, &dim, &e->n);
-    if (e->n > 1) ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
+    convolve_into(e, out, x, coeff, dynamic, history, dim);
     return out;
 }
 
-static void control(Engine *e, float *x, const float *message, Controller c) {
+static void control(Engine *e, float *out, const float *x, const float *message, Controller c) {
     size_t mark = e->temporary.used;
     int count = e->n * width;
     float *input = TEMP(2 * count);
     LAUNCH(control_input, e->n, 1, 1, 128, 1, &input, &x, &message);
     const float *latent = multiply(e, c.down, input);
     if (e->n == 1 && c.gain.type == 0 && c.forget.type == 0) {
-        LAUNCH(control_single, width / 4, 1, 1, 128, 1, &x, &message, &latent, &c.gain, &c.forget);
+        LAUNCH(control_single, width / 4, 1, 1, 128, 1, &out, &x, &message, &latent, &c.gain, &c.forget);
     } else {
         const float *gain = multiply(e, c.gain, latent);
         const float *forget = multiply(e, c.forget, latent);
-        ELEMENTS(control_output, count, &x, &message, &gain, &forget, &count);
+        ELEMENTS(control_output, count, &out, &x, &message, &gain, &forget, &count);
     }
     e->temporary.used = mark;
 }
@@ -796,7 +801,7 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
 }
 #endif
 
-static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *const input[3]) {
+static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const input[3], float *out) {
     mark(e, PROFILE_MISC);
     float *q = multiply(e, l->q, input[0]);
     const float *raw_k = multiply(e, l->k, input[1]);
@@ -890,9 +895,8 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     mark(e, PROFILE_ATTN_SCORES);
     const float *gate = multiply(e, l->gate, input[0]);
     ELEMENTS(gate_attention, values, &result, &gate, &values);
-    float *out = convolution(e, multiply(e, l->o, result), l->attn_conv, nullptr, s->attn_history, width);
+    convolve_into(e, out, multiply(e, l->o, result), l->attn_conv, nullptr, s->attn_history, width);
     mark(e, PROFILE_ATTN_OUTPUT);
-    return out;
 }
 
 static void feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x,
@@ -947,16 +951,14 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
         float *mixed = mix_states(e, *blocks, state, l->attn_mix, l->sliding ? 1 : 3);
         if (l->sliding && message) {
             input[0] = mixed;
-            for (int i = 1; i < 3; ++i) {
-                input[i] = TEMP(elements);
-                HIP(hipMemcpyAsync(input[i], mixed, elements * sizeof(float), hipMemcpyDeviceToDevice, e->stream));
-            }
+            for (int i = 1; i < 3; ++i) input[i] = TEMP(elements);
         } else {
             for (int i = 0; i < 3; ++i) input[i] = mixed + (l->sliding ? 0 : i * elements);
         }
     }
     if (message)
-        for (int i = 0; i < 3; ++i) control(e, input[i], message + i * elements, l->controllers[i]);
+        for (int i = 2; i >= 0; --i)
+            control(e, input[i], l->sliding ? input[0] : input[i], message + i * elements, l->controllers[i]);
     input[0] = rms(e, input[0], l->q_norm, width, 1);
     if (l->sliding && !message) {
         input[1] = input[2] = input[0];
@@ -964,14 +966,13 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
         input[1] = rms(e, input[1], l->k_norm, width, 1);
         input[2] = rms(e, input[2], l->v_norm, width, 1);
     }
-    float *after_attention = attention(e, l, s, input);
+    attention(e, l, s, input, retained);
     if (new_block) blocks->pointers[blocks->size++] = state;
-    else ELEMENTS(add, elements, &after_attention, &after_attention, &cur, &elements);
-    HIP(hipMemcpyAsync(retained, after_attention, elements * sizeof(float), hipMemcpyDeviceToDevice, e->stream));
+    else ELEMENTS(add, elements, &retained, &retained, &cur, &elements);
     e->temporary.used = attention_mark;
     const float *ffn_state = normalized_state(e, retained, false);
     float *ffn = mix_states(e, *blocks, ffn_state, l->ffn_mix, 1);
-    if (message) control(e, ffn, message + 3 * elements, l->controllers[3]);
+    if (message) control(e, ffn, ffn, message + 3 * elements, l->controllers[3]);
     feed_forward(e, l, s, ffn, cur, retained, slot);
 }
 
