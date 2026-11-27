@@ -80,3 +80,8 @@ autoregressive decoding. Use `--batch` to change the prompt batch limit. Pass `-
 GPU-resident Q4_0 keys and values. See
 [reference results](docs/bonsai-reference.md) for the fidelity and
 throughput measurements.
+
+An `INK_ROCBLAS=1 ./build.sh` build also accepts `--blas-prefill`
+for Bonsai. This uses FP16 projection operands with FP32 accumulation
+on larger prompt batches. Its GPU scratch use and logit comparisons
+are recorded in the reference results.

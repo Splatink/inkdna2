@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef INK_ROCBLAS
+#include <rocblas/rocblas.h>
+#define BLAS(call) do { \
+    rocblas_status status = (call); \
+    if (status != rocblas_status_success) fail("%s: rocBLAS status %d", #call, status); \
+} while (0)
+#endif
 
 #define HIP(call) do { \
     hipError_t status = (call); \
@@ -204,6 +211,11 @@ typedef struct {
 struct Bonsai {
     BonsaiWeights *weights;
     BonsaiProfile *profile;
+#ifdef INK_ROCBLAS
+    rocblas_handle blas;
+    hipFunction_t unpack_half, half_input;
+    uint16_t *half_weights, *half_x;
+#endif
     hipModule_t module;
     hipFunction_t kernels[kernel_count];
     int context, position, batch;
@@ -222,7 +234,10 @@ static void *device_bytes(size_t bytes) {
     return p;
 }
 
-Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, bool q4) {
+Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, bool q4, bool blas) {
+#ifndef INK_ROCBLAS
+    if (blas) fail("Build with INK_ROCBLAS=1 to use Bonsai rocBLAS prefill");
+#endif
     if (context < 1 || (uint32_t)context > gguf_u32(g, "qwen35.context_length"))
         fail("Bonsai context is outside the checkpoint limit");
     if (batch < 1 || batch > 4096) fail("Bonsai batch must be between 1 and 4096");
@@ -236,6 +251,20 @@ Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, 
     BONSAI_KERNELS(GET)
 #undef GET
     e->weights = bonsai_weights_open(g);
+    size_t blas_bytes = 0;
+#ifdef INK_ROCBLAS
+    if (blas) {
+        BLAS(rocblas_create_handle(&e->blas));
+        HIP(hipModuleGetFunction(&e->unpack_half, e->module, "bonsai_unpack_half"));
+        HIP(hipModuleGetFunction(&e->half_input, e->module, "bonsai_half_input"));
+        const size_t weight_bytes = (size_t)bonsai_width * bonsai_ffn * sizeof(uint16_t);
+        const size_t input_bytes = (size_t)batch * bonsai_ffn * sizeof(uint16_t);
+        blas_bytes = weight_bytes + input_bytes;
+        e->half_weights = device_bytes(weight_bytes);
+        e->half_x = device_bytes(input_bytes);
+        fprintf(stderr, "Bonsai rocBLAS prefill uses FP16 operands and FP32 accumulation\n");
+    }
+#endif
     if (getenv("INK_PROFILE")) {
         e->profile = allocate(1, sizeof *e->profile);
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->events[i]));
@@ -261,7 +290,7 @@ Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, 
         *buffers[i] = e->scratch + i * batch * bonsai_ffn;
     fprintf(stderr, "Bonsai GPU weights %.0f MiB, %s KV %.0f MiB, recurrent state %.0f MiB, scratch %.0f MiB, batch %d\n",
             e->weights->bytes / 1048576.0, q4 ? "Q4_0" : "FP16", cache_bytes / 1048576.0,
-            (history_bytes + state_bytes) / 1048576.0, (parts_bytes + scratch_bytes) / 1048576.0, batch);
+            (history_bytes + state_bytes) / 1048576.0, (parts_bytes + scratch_bytes + blas_bytes) / 1048576.0, batch);
     return e;
 }
 
@@ -284,7 +313,31 @@ static void rotate(Bonsai *e, float *out, const float *x, const float *signs, in
            &out, &x, &signs, &cols, &inverse, &dim, &keys, &repeats);
 }
 
+#ifdef INK_ROCBLAS
+static void project_blas(Bonsai *e, float *out, Matrix m, const float *x, int count) {
+    int values = m.cols * count;
+    void *unpack_args[] = {&m, &e->half_weights};
+    void *convert_args[] = {&e->half_x, &x, &values};
+    HIP(hipModuleLaunchKernel(e->unpack_half, GRID((size_t)m.cols * m.rows / 8, 128),
+                              1, 1, 128, 1, 1, 0, nullptr, unpack_args, nullptr));
+    HIP(hipModuleLaunchKernel(e->half_input, GRID(values, 128), 1, 1, 128, 1, 1,
+                              0, nullptr, convert_args, nullptr));
+    const float one = 1, zero = 0;
+    BLAS(rocblas_gemm_ex(e->blas, rocblas_operation_transpose, rocblas_operation_none,
+        m.rows, count, m.cols, &one, e->half_weights, rocblas_datatype_f16_r, m.cols,
+        e->half_x, rocblas_datatype_f16_r, m.cols, &zero, out, rocblas_datatype_f32_r,
+        m.rows, out, rocblas_datatype_f32_r, m.rows, rocblas_datatype_f32_r,
+        rocblas_gemm_algo_standard, 0, 0));
+}
+#endif
+
 static void project(Bonsai *e, float *out, Matrix m, const float *x, int count) {
+#ifdef INK_ROCBLAS
+    if (e->blas && m.type == 143 && count >= 32) {
+        project_blas(e, out, m, x, count);
+        return;
+    }
+#endif
     int stride = 1;
     const int *ids = nullptr;
     if (count == 1) {
@@ -426,6 +479,13 @@ void bonsai_submit(Bonsai *e, const int *tokens, int count, float *logits) {
 int bonsai_position(const Bonsai *e) { return e->position; }
 
 void bonsai_close(Bonsai *e) {
+#ifdef INK_ROCBLAS
+    if (e->blas) {
+        BLAS(rocblas_destroy_handle(e->blas));
+        HIP(hipFree(e->half_x));
+        HIP(hipFree(e->half_weights));
+    }
+#endif
     if (e->profile) {
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->events[i]));
         free(e->profile);

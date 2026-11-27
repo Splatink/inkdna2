@@ -1123,3 +1123,21 @@ extern "C" __global__ void bonsai_residual(float *out, const float *update, int 
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count * bonsai_width) out[i] += update[i];
 }
+
+#ifdef INK_ROCBLAS
+extern "C" __global__ void bonsai_unpack_half(Matrix m, __half *out) {
+    const size_t octet = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = octet / (m.cols / 8);
+    if (row >= m.rows) return;
+    const int column = octet % (m.cols / 8) * 8;
+    float values[8];
+    decode_tiled_octet(143, m.data + (size_t)row * m.stride, column, values);
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) out[octet * 8 + i] = __float2half_rn(values[i]);
+}
+
+extern "C" __global__ void bonsai_half_input(__half *out, const float *x, int count) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) out[i] = __float2half_rn(x[i]);
+}
+#endif

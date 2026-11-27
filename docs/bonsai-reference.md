@@ -320,3 +320,32 @@ kernel averaged 31.51 prompt tokens/s and 15.05 decode tokens/s over
 eight evaluations, versus 32.45 and 15.35 for the existing kernel.
 The register variant was discarded. These measurements describe short
 context. KV attention grows as more positions are filled.
+
+## Mixed-precision rocBLAS prefill
+
+```bash
+INK_ROCBLAS=1 ./build.sh
+./run.sh bench --model "$model" --blas-prefill --q4-kv --context 512 \
+    --prompt-tokens 256 --batch 64 --report-every 64 -n 8 --decode-report-every 4
+./run.sh bench --model "$model" --blas-prefill --q4-kv --context 512 \
+    --prompt-tokens 256 --batch 256 --report-every 256 -n 8 --decode-report-every 4
+```
+
+This optional path expands one PTQ1_0 matrix at a time into FP16 GPU
+scratch, rounds the projection input to FP16, and accumulates into
+FP32. It is used for PTQ1_0 projections with at least 32 prompt rows.
+Decode uses the existing single-token path.
+
+For 256 prompt tokens from empty context and eight decode evaluations
+starting at position 256, all with Q4_0 KV, the batch-64 prefill mean was
+44.03 tokens/s. Its 64-token windows measured 41.81, 44.83, 44.88,
+and 44.77 tokens/s. A single batch of 256 averaged 72.75 tokens/s.
+Both decode means were 15.30 tokens/s. Explicit scratch allocations
+were 223 MiB at batch 83 and 333 MiB at batch 256.
+
+Repeating the 83-token, batch-83 comparison with `--blas-prefill`
+preserved the eight greedy tokens for both KV formats. Against the
+native projection path at the same batch, the final-logit RMS
+difference was 0.000974 for FP16 KV and 0.03554 for Q4_0 KV. Against the
+matching PrismML ROCm runs, it was 0.03024 and 0.10643, respectively.
+These are short-context measurements on one comparison prompt.

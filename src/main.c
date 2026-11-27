@@ -37,7 +37,7 @@ static void usage(FILE *out) {
         "  --model PATH           Override automatic GGUF discovery\n"
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
-        "  --blas-prefill         Use optional FP32 rocBLAS for prefill\n"
+        "  --blas-prefill         Use prefill rocBLAS (FP32 Inkling, mixed Bonsai)\n"
         "  --q4-kv                Use GPU Q4_0 K and V for Bonsai\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
@@ -296,10 +296,10 @@ int main(int argc, char **argv) {
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
         bool is_bonsai = text_equal(gguf_text(&g, "general.architecture"), "qwen35");
-        if (is_bonsai && (opt.adaptive_kv || opt.blas_prefill || opt.profile || opt.record_experts))
+        if (is_bonsai && (opt.adaptive_kv || opt.profile || opt.record_experts))
             fail("This Bonsai backend uses GPU KV and does not support Inkling-specific options");
         if (!is_bonsai && opt.q4_kv) fail("--q4-kv requires Bonsai");
-        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.batch, opt.q4_kv) : nullptr;
+        Bonsai *bonsai = is_bonsai ? bonsai_open(&g, opt.kernels, opt.context, opt.batch, opt.q4_kv, opt.blas_prefill) : nullptr;
         Engine *e = is_bonsai ? nullptr : engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
                                 opt.profile, opt.record_experts);
         int vocab = is_bonsai ? bonsai_vocab : engine_vocab(e);
