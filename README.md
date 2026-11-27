@@ -59,3 +59,7 @@ This uses FP32 BLAS for large dense and expert projections and qualifying full-a
 The quantization check uses the original InkDNA checkout as an optional test oracle. Set `INK_REF` to its built engine directory. The runtime has no dependency on that checkout.
 
 See [engine internals](docs/architecture.md) for model execution, memory placement, and source attribution.
+
+## License
+
+InkDNA2 is licensed under [GNU GPL version 3 only](LICENSE). The ggml codebook constants retain their [MIT notice](LICENSE.ggml).
