@@ -1,6 +1,23 @@
 # InkDNA2 handoff
 
-The next implementation milestone is to add and optimize **Ternary Bonsai 2.5 27B** on the Radeon RX 6750 XT. Keep the C23 host and independent wave32 HIP backend. The current engine supports Inkling-2-Mini-UD-Q2_K_XL at commit `81ff44e`. Bonsai support, full GPU residency, maximum context, and speed are unverified.
+InkDNA2 runs **Ternary Bonsai 2.5 27B** text inference on the Radeon RX
+6750 XT. Keep the C23 host and independent wave32 HIP backend. The
+Inkling-2-Mini-UD-Q2_K_XL engine remains the regression baseline.
+
+```sh
+./build.sh
+./run.sh bonsai --q4-kv -p 'Explain how DNS caching works.'
+INK_ROCBLAS=1 ./build.sh
+./run.sh bonsai --blas-prefill --batch 256 --q4-kv -p 'Explain how DNS caching works.'
+```
+
+The Bonsai text path keeps its weights, KV, recurrent state, and scratch
+on the GPU. It supports FP16 and Q4_0 KV, batched prefill, and plain
+autoregressive decode. A batch-1 Q4_0 run allocated 262,144 positions
+and verified five of them. Filled 64K and maximum-context tests, both
+throughput targets, the vision path, and embedded MTP are still open.
+See [Bonsai reference and benchmark results](docs/bonsai-reference.md)
+for the latest measurements and comparisons.
 
 ## Bonsai target and implementation sequence
 

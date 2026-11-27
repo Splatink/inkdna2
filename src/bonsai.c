@@ -274,7 +274,8 @@ Bonsai *bonsai_open(const Gguf *g, const char *kernels, int context, int batch, 
     const size_t cache_bytes = 2 * full_layers * e->cache_span;
     e->cache = device_bytes(cache_bytes);
     size_t tiles = (context + bonsai_attention_tile - 1) / bonsai_attention_tile;
-    const size_t parts_bytes = tiles * bonsai_heads * bonsai_attention_record * sizeof(float);
+    const size_t attention_rows = batch < bonsai_attention_rows ? batch : bonsai_attention_rows;
+    const size_t parts_bytes = attention_rows * tiles * bonsai_heads * bonsai_attention_record * sizeof(float);
     e->attention_parts = device_bytes(parts_bytes);
     const size_t history_bytes = (size_t)delta_layers * history_stride * sizeof(float);
     const size_t state_bytes = (size_t)delta_layers * state_stride * sizeof(float);
@@ -411,21 +412,23 @@ static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count)
     ROWS(bonsai_rope_text, bonsai_kv_heads, count, bonsai_rope / 2, &e->k, &e->position, &e->weights->rope_base);
     mark(e, profile_projection);
     uint8_t *k = e->cache + index * 2 * e->cache_span, *v = k + e->cache_span;
-    for (int token = 0; token < count; ++token) {
+    const int channels = bonsai_kv_heads * bonsai_head;
+    if (e->q4)
+        ROWS(bonsai_kv_store_q4, 1, count, channels / 32, &k, &v, &e->k, &e->v, &e->position);
+    else
+        ROWS(bonsai_kv_store, GRID(channels, 128), count, 128, &k, &v, &e->k, &e->v, &e->position);
+    for (int token = 0; token < count; token += bonsai_attention_rows) {
+        int rows = count - token;
+        if (rows > bonsai_attention_rows) rows = bonsai_attention_rows;
         int position = e->position + token;
-        const int channels = bonsai_kv_heads * bonsai_head;
-        const float *key = e->k + (size_t)token * channels, *value = e->v + (size_t)token * channels;
+        int pitch = (position + rows - 1) / bonsai_attention_tile + 1;
         const float *q = e->q + (size_t)token * bonsai_value;
         const float *gate = e->gate + (size_t)token * bonsai_value;
         float *out = e->p + (size_t)token * bonsai_value;
-        if (e->q4)
-            LAUNCH(bonsai_kv_store_q4, 1, channels / 32, &k, &v, &key, &value, &position);
-        else
-            ELEMENTS(bonsai_kv_store, channels, &k, &v, &key, &value, &position);
-        int tiles = position / bonsai_attention_tile + 1;
-        LAUNCH(bonsai_attention, bonsai_heads * tiles, bonsai_head,
-               &e->attention_parts, &q, &k, &v, &position, &e->q4);
-        LAUNCH(bonsai_attention_merge, bonsai_heads, bonsai_head, &out, &e->attention_parts, &gate, &tiles);
+        ROWS(bonsai_attention, bonsai_heads * pitch, rows, bonsai_head,
+             &e->attention_parts, &q, &k, &v, &position, &pitch, &e->q4);
+        ROWS(bonsai_attention_merge, bonsai_heads, rows, bonsai_head,
+             &out, &e->attention_parts, &gate, &position, &pitch);
     }
     mark(e, profile_attention);
     rotate(e, e->r, e->p, e->weights->signs_value, bonsai_value, false, false, count);

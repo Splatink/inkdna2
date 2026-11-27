@@ -349,3 +349,31 @@ native projection path at the same batch, the final-logit RMS
 difference was 0.000974 for FP16 KV and 0.03554 for Q4_0 KV. Against the
 matching PrismML ROCm runs, it was 0.03024 and 0.10643, respectively.
 These are short-context measurements on one comparison prompt.
+
+## Batched causal attention launches
+
+```bash
+INK_ROCBLAS=1 ./build.sh
+./run.sh bench --model "$model" --blas-prefill --q4-kv --context 2048 \
+    --prompt-tokens 1024 --batch 256 --report-every 256 -n 8 --decode-report-every 4
+```
+
+The new path writes the batch's keys and values with one launch per
+full-attention layer. Attention and tile reduction process up to four
+query rows per launch. A per-row position limit masks future tokens
+and skips whole tiles outside that row's causal prefix.
+
+On the RX 6750 XT with Q4_0 KV and eight timed decode evaluations
+starting at position 1,024, the prompt mean rose from 72.91 to 74.64
+tokens/s. The four 256-token windows from empty context measured
+74.42, 75.83, 74.74, and 73.62 tokens/s. The decode mean was 15.06
+tokens/s, versus 15.08 before. Explicit scratch increased from 333
+to 335 MiB at a capacity of 2,048.
+
+The 83-token, batch-83 rocBLAS comparisons retained byte-identical
+logits and the same eight greedy tokens for FP16 and Q4_0 KV. The
+batch-63 Q4_0 comparison starts its second submission at position 63,
+so a four-row launch spans both sides of an attention tile boundary.
+It also retained byte-identical logits and greedy text. At the full
+262,144-position allocation, the batch-83 Q4_0 rocBLAS run used 610 MiB
+of explicit scratch and reproduced its 512-position logit dump.
