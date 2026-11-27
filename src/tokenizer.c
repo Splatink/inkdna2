@@ -18,8 +18,9 @@ struct Tokenizer {
     size_t size, token_slots, merge_slots;
     Merge *merges;
     int bytes[256];
-    int eos, eot, end_sampling;
-    pcre2_code *regex;
+    int stops[5];
+    bool qwen35;
+    pcre2_code *regex, *trim;
     pcre2_match_data *match;
 };
 
@@ -153,11 +154,15 @@ static void read_merges(Tokenizer *t, GgufArray rules) {
 }
 
 Tokenizer *tokenizer_open(const Gguf *g) {
+    Text pre = gguf_text(g, "tokenizer.ggml.pre");
+    bool qwen35 = text_equal(pre, "qwen35");
     if (!text_equal(gguf_text(g, "tokenizer.ggml.model"), "gpt2") ||
-        !text_equal(gguf_text(g, "tokenizer.ggml.pre"), "inkling2") ||
-        gguf_bool(g, "tokenizer.ggml.add_bos_token") || gguf_bool(g, "tokenizer.ggml.add_eos_token"))
+        (!qwen35 && !text_equal(pre, "inkling2")) ||
+        gguf_bool(g, "tokenizer.ggml.add_bos_token") ||
+        (!qwen35 && gguf_bool(g, "tokenizer.ggml.add_eos_token")))
         fail("Unsupported tokenizer layout");
     Tokenizer *t = allocate(1, sizeof *t);
+    t->qwen35 = qwen35;
     GgufArray vocab = gguf_array(g, "tokenizer.ggml.tokens", 8);
     GgufArray types = gguf_array(g, "tokenizer.ggml.token_type", 5);
     if (vocab.count != types.count || vocab.count > 1000000) fail("Invalid vocabulary size");
@@ -180,10 +185,14 @@ Tokenizer *tokenizer_open(const Gguf *g) {
     for (unsigned i = 0; i < t->size; ++i)
         if (t->types[i] == 1 || t->types[i] == 6) t->decoded[i] = decode_piece(t->encoded[i], reverse);
     read_merges(t, gguf_array(g, "tokenizer.ggml.merges", 8));
-    t->eos = gguf_u32(g, "tokenizer.ggml.eos_token_id");
-    t->eot = gguf_u32(g, "tokenizer.ggml.eot_token_id");
-    t->end_sampling = special_id(t, "<|content_model_end_sampling|>");
-    const char *pattern =
+    t->stops[0] = gguf_u32(g, "tokenizer.ggml.eos_token_id");
+    t->stops[1] = qwen35 ? special_id(t, "<|endoftext|>") : (int)gguf_u32(g, "tokenizer.ggml.eot_token_id");
+    t->stops[2] = special_id(t, qwen35 ? "<|fim_pad|>" : "<|content_model_end_sampling|>");
+    t->stops[3] = qwen35 ? special_id(t, "<|repo_name|>") : -1;
+    t->stops[4] = qwen35 ? special_id(t, "<|file_sep|>") : -1;
+    const char *pattern = qwen35 ?
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|"
+        "\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+" :
         "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
         "\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
@@ -192,7 +201,12 @@ Tokenizer *tokenizer_open(const Gguf *g) {
     t->regex = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error, &offset, nullptr);
     if (!t->regex) fail("Cannot compile tokenizer regex at %zu (%d)", offset, error);
     (void)pcre2_jit_compile(t->regex, PCRE2_JIT_COMPLETE);
-    t->match = pcre2_match_data_create_from_pattern(t->regex, nullptr);
+    if (qwen35) {
+        t->trim = pcre2_compile((PCRE2_SPTR)"\\A\\s*(.*?)\\s*\\z", PCRE2_ZERO_TERMINATED,
+                                PCRE2_UTF | PCRE2_UCP | PCRE2_DOTALL, &error, &offset, nullptr);
+        if (!t->trim) fail("Cannot compile chat whitespace pattern");
+    }
+    t->match = pcre2_match_data_create(2, nullptr);
     if (!t->match) fail("Cannot allocate tokenizer regex state");
     return t;
 }
@@ -200,6 +214,7 @@ Tokenizer *tokenizer_open(const Gguf *g) {
 void tokenizer_close(Tokenizer *t) {
     pcre2_match_data_free(t->match);
     pcre2_code_free(t->regex);
+    pcre2_code_free(t->trim);
     for (unsigned i = 0; i < t->size; ++i) free((char *)t->decoded[i].data);
     free(t->encoded);
     free(t->decoded);
@@ -309,7 +324,36 @@ void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
     }
 }
 
+static void qwen_chat(Tokenizer *t, Text prompt, bool thinking, Tokens *out) {
+    if (pcre2_match(t->trim, (PCRE2_SPTR)prompt.data, prompt.size, 0, 0, t->match, nullptr) != 2)
+        fail("Cannot format Qwen chat prompt as UTF-8");
+    const PCRE2_SIZE *range = pcre2_get_ovector_pointer(t->match);
+    Text content = {prompt.data + range[2], range[3] - range[2]};
+    size_t size = sizeof("user\n") - 1 + content.size;
+    char *user = allocate(size, 1);
+    memcpy(user, "user\n", sizeof("user\n") - 1);
+    memcpy(user + sizeof("user\n") - 1, content.data, content.size);
+    int start = special_id(t, "<|im_start|>");
+    tokens_push(out, start);
+    tokenizer_encode(t, (Text){user, size}, out);
+    free(user);
+    tokens_push(out, special_id(t, "<|im_end|>"));
+    tokenizer_encode(t, (Text){"\n", 1}, out);
+    tokens_push(out, start);
+    tokenizer_encode(t, (Text){"assistant\n", sizeof("assistant\n") - 1}, out);
+    tokens_push(out, special_id(t, "<think>"));
+    tokenizer_encode(t, (Text){"\n\n", thinking ? 1 : 2}, out);
+    if (!thinking) {
+        tokens_push(out, special_id(t, "</think>"));
+        tokenizer_encode(t, (Text){"\n\n", 2}, out);
+    }
+}
+
 void tokenizer_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) {
+    if (t->qwen35) {
+        qwen_chat(t, prompt, strcmp(effort, "0") != 0, out);
+        return;
+    }
     const char *end = "<|end_message|>";
     const char *text = "<|content_text|>";
     tokens_push(out, special_id(t, "<|message_system|>"));
@@ -331,5 +375,7 @@ Text tokenizer_piece(const Tokenizer *t, int token, bool special) {
 }
 
 bool tokenizer_stop(const Tokenizer *t, int token) {
-    return token == t->eos || token == t->eot || token == t->end_sampling;
+    for (size_t i = 0; i < sizeof t->stops / sizeof *t->stops; ++i)
+        if (token >= 0 && token == t->stops[i]) return true;
+    return false;
 }

@@ -114,3 +114,20 @@ The probe uses checkpoint signs and compares two activation rows per
 case to direct double-precision Hadamard matrix multiplication. The
 largest absolute error was 1.37e-6 across the three forward widths,
 the inverse embedding transform, and the grouped DeltaNet input.
+
+## Tokenizer parity
+
+The InkDNA2 tokenizer supports the installed checkpoint's `qwen35`
+pre-tokenizer and single-turn text chat template. Bonsai uses
+`--effort none` to request the template's closed thinking block.
+The default and other effort levels use its open thinking block.
+
+```bash
+./build.sh
+./tests/verify-bonsai-tokenizer.sh
+```
+
+The check compares token IDs with PrismML for plain and multilingual
+raw text, as well as both single-turn template variants. The
+multilingual case includes combining marks, digits, punctuation, and
+mixed whitespace.
