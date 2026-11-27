@@ -13,7 +13,7 @@ enum {
     PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SCORES,
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
 };
-enum { profile_marks = 400 };
+enum { profile_marks = 400, attention_batch = 32 };
 typedef struct {
     hipEvent_t event[profile_marks];
     unsigned label[profile_marks], used, batches[2];
@@ -36,7 +36,7 @@ typedef struct {
 } SequenceLayer;
 
 #define KERNELS(X) \
-    X(embedding) X(norm) X(mix) X(control_input) X(control_output) X(convolve) X(save_history) \
+    X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
     X(add) X(gate_attention) X(route) X(situ) X(combine) X(save_kv) X(relative_scores) \
     X(attention_parts) X(attention_prefill) X(attention_merge)
 #define ENTRY(name) K_##name,
@@ -50,6 +50,11 @@ struct Engine {
     hipStream_t stream;
     hipModule_t module;
     Profile *profile;
+    hipGraphExec_t decode_graph;
+    int graph_splits;
+    bool enable_graph;
+    int *position_gpu, *position_host;
+    float *logits_host;
     hipFunction_t kernels[kernel_count], mat[4][43];
     struct { void *ptr; bool mapped; } allocations[80];
     size_t allocation_count;
@@ -431,20 +436,21 @@ static void allocate_sequence(Engine *e, bool require_full) {
 }
 
 static void normalize(Engine *e, float *out, const float *in, const float *weight,
-                      int dim, int groups, float clip, int pos) {
+                      int dim, int groups, float clip, bool scale_position) {
+    const int *position = scale_position ? e->position_gpu : nullptr;
     LAUNCH(norm, e->n * groups, 1, 1, dim >= 128 ? 128 : 32, 1,
-           &out, &in, &weight, &dim, &groups, ARG(float, 1e-6f), &clip, &pos);
+           &out, &in, &weight, &dim, &groups, ARG(float, 1e-6f), &clip, &position);
 }
 
 static float *rms(Engine *e, const float *x, const float *scale, int dim, int groups) {
     float *out = TEMP(e->n * dim * groups);
-    normalize(e, out, x, scale, dim, groups, 0, -1);
+    normalize(e, out, x, scale, dim, groups, 0, false);
     return out;
 }
 
-static float *normalized_state(Engine *e, const float *x) {
-    float *out = PERSIST(e->n * width);
-    normalize(e, out, x, nullptr, width, 1, 0, -1);
+static float *normalized_state(Engine *e, const float *x, bool save) {
+    float *out = save ? PERSIST(e->n * width) : TEMP(e->n * width);
+    normalize(e, out, x, nullptr, width, 1, 0, false);
     return out;
 }
 
@@ -473,13 +479,15 @@ static void control(Engine *e, float *x, const float *message, Controller c) {
     size_t mark = e->temporary.used;
     int count = e->n * width;
     float *input = TEMP(2 * count);
-    float *a = rms(e, x, nullptr, width, 1);
-    float *b = rms(e, message, nullptr, width, 1);
-    ELEMENTS(control_input, count, &input, &a, &b, &e->n);
+    LAUNCH(control_input, e->n, 1, 1, 128, 1, &input, &x, &message);
     const float *latent = multiply(e, c.down, input);
-    const float *gain = multiply(e, c.gain, latent);
-    const float *forget = multiply(e, c.forget, latent);
-    ELEMENTS(control_output, count, &x, &message, &gain, &forget, &count);
+    if (e->n == 1 && c.gain.type == 0 && c.forget.type == 0) {
+        LAUNCH(control_single, width / 4, 1, 1, 128, 1, &x, &message, &latent, &c.gain, &c.forget);
+    } else {
+        const float *gain = multiply(e, c.gain, latent);
+        const float *forget = multiply(e, c.forget, latent);
+        ELEMENTS(control_output, count, &x, &message, &gain, &forget, &count);
+    }
     e->temporary.used = mark;
 }
 
@@ -495,27 +503,37 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     float *r = multiply(e, l->rel, input[0]);
     const float *sink = multiply(e, l->sink, input[0]);
 
-    int pos = l->sliding ? -1 : e->next_pos;
-    normalize(e, q, q, l->q_clip, head_dim, heads, 22.62741661f, pos);
-    normalize(e, k, k, nullptr, head_dim, kv_heads, 22.62741661f, -1);
-    normalize(e, r, r, l->rel_clip, relative, heads, 8.f, pos);
+    bool scale_position = !l->sliding;
+    normalize(e, q, q, l->q_clip, head_dim, heads, 22.62741661f, scale_position);
+    normalize(e, k, k, nullptr, head_dim, kv_heads, 22.62741661f, false);
+    normalize(e, r, r, l->rel_clip, relative, heads, 8.f, scale_position);
     v = rms(e, v, nullptr, head_dim, kv_heads);
     mark(e, PROFILE_ATTN_PROJECTIONS);
-    LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1, &s->cache, &k, &v, &e->next_pos);
-    LAUNCH(relative_scores, extent / 128, heads, e->n, 128, 1, &e->bias, &r, (void *)&l->rel_bias);
+    LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1, &s->cache, &k, &v, &e->position_gpu);
     int window = l->sliding ? extent : 0;
-    int keys = window ? min_i(window + min_i(query_tile, e->n) - 1, e->next_pos + e->n) : e->next_pos + e->n;
-    int splits = GRID(keys, span);
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
-    if (e->n == 1) {
-        LAUNCH(attention_parts, heads, 1, splits, wave, 1,
-               &e->partials, &s->cache, &q, &e->bias, &sink, &e->next_pos, &window);
-    } else {
-        LAUNCH(attention_prefill, kv_heads, GRID(e->n, query_tile), splits, 128, 1,
-               &e->partials, &s->cache, &q, &e->bias, &sink, &e->next_pos, &window, &e->n);
+    for (int offset = 0; offset < e->n; offset += attention_batch) {
+        int count = min_i(attention_batch, e->n - offset);
+        int start = e->next_pos + offset;
+        int limit = start + count;
+        int keys = window ? min_i(window + min_i(query_tile, count) - 1, limit) : limit;
+        int splits = GRID(keys, span);
+        const float *rel_slice = r + offset * heads * relative;
+        const float *query = q + offset * heads * head_dim;
+        const float *sink_slice = sink + offset * heads;
+        float *slice_result = result + offset * heads * head_dim;
+        LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
+               &e->bias, &rel_slice, (void *)&l->rel_bias);
+        if (count == 1) {
+            LAUNCH(attention_parts, heads, 1, splits, wave, 1,
+                   &e->partials, &s->cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+        } else {
+            LAUNCH(attention_prefill, kv_heads, GRID(count, query_tile), splits, 128, 1,
+                   &e->partials, &s->cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window, &count);
+        }
+        LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials, &splits);
     }
-    LAUNCH(attention_merge, e->n * heads, 1, 1, head_dim, 1, &result, &e->partials, &splits);
     mark(e, PROFILE_ATTN_SCORES);
     const float *gate = multiply(e, l->gate, input[0]);
     ELEMENTS(gate_attention, values, &result, &gate, &values);
@@ -547,20 +565,23 @@ static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x
     return out;
 }
 
-static float *visit(Engine *e, int slot, float *cur, States *blocks, const States *bank) {
+static void visit(Engine *e, int slot, float *cur, States *blocks, const States *bank) {
     const int physical = physical_layer(slot);
     const Layer *l = &e->layers[physical];
     SequenceLayer *s = &e->sequence[slot];
     e->temporary.used = 0;
-    const float *state = normalized_state(e, cur);
+    int elements = e->n * width;
+    bool new_block = physical % 6 == 0;
+    float *retained = TEMP(elements);
     float *message = nullptr;
     if (bank) {
         States prior = *bank;
         const float *previous_end = prior.pointers[--prior.size];
         message = mix_states(e, prior, previous_end, l->message_query, 4);
     }
+    size_t attention_mark = e->temporary.used;
+    const float *state = l->attn_mix || new_block ? normalized_state(e, cur, new_block) : nullptr;
     float *input[3] = {cur, cur, cur};
-    int elements = e->n * width;
     if (l->attn_mix) {
         float *mixed = mix_states(e, *blocks, state, l->attn_mix, l->sliding ? 1 : 3);
         if (l->sliding && message) {
@@ -583,19 +604,19 @@ static float *visit(Engine *e, int slot, float *cur, States *blocks, const State
         input[2] = rms(e, input[2], l->v_norm, width, 1);
     }
     float *after_attention = attention(e, l, s, input);
-    if (physical % 6 == 0) blocks->pointers[blocks->size++] = state;
+    if (new_block) blocks->pointers[blocks->size++] = state;
     else ELEMENTS(add, elements, &after_attention, &after_attention, &cur, &elements);
-    const float *ffn_state = normalized_state(e, after_attention);
+    HIP(hipMemcpyAsync(retained, after_attention, elements * sizeof(float), hipMemcpyDeviceToDevice, e->stream));
+    e->temporary.used = attention_mark;
+    const float *ffn_state = normalized_state(e, retained, false);
     float *ffn = mix_states(e, *blocks, ffn_state, l->ffn_mix, 1);
     if (message) control(e, ffn, message + 3 * elements, l->controllers[3]);
     const float *after_ffn = feed_forward(e, l, s, ffn);
-    float *result = PERSIST(elements);
-    ELEMENTS(add, elements, &result, &after_attention, &after_ffn, &elements);
-    return result;
+    ELEMENTS(add, elements, &cur, &retained, &after_ffn, &elements);
 }
 
 Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv) {
-    if (context <= 0 || batch <= 0 || batch > 256) fail("Invalid context or microbatch capacity");
+    if (context <= 0 || batch <= 0 || batch > 2048) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;
     e->embeddings = gguf_tensor(model, "token_embd.weight");
@@ -616,15 +637,20 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     }
     prepare_kernels(e, kernels);
     if (!gpu_kv) upload_weights(e, false);
-    e->temporary.limit = (size_t)batch * 180000;
-    e->persistent.limit = (size_t)batch * width * 160;
+    e->temporary.limit = (size_t)batch * 78000;
+    e->persistent.limit = (size_t)batch * width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
-    e->partials = GPU(float, (size_t)batch * heads * GRID(context, span) * part_size);
-    e->bias = GPU(float, (size_t)batch * heads * extent);
+    e->partials = GPU(float, (size_t)min_i(batch, attention_batch) * heads * GRID(context, span) * part_size);
+    e->bias = GPU(float, (size_t)min_i(batch, attention_batch) * heads * extent);
     size_t embedding_bytes = batch * e->embeddings->row_bytes;
     e->embedding_stage = GPU(uint8_t, embedding_bytes);
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
+    const char *graph = getenv("INK_GRAPH");
+    e->enable_graph = !e->profile && (!graph || strcmp(graph, "0"));
+    e->position_gpu = GPU(int, 1);
+    HIP(hipHostMalloc((void **)&e->position_host, sizeof(int), hipHostMallocDefault));
+    HIP(hipHostMalloc((void **)&e->logits_host, e->vocab * sizeof(float), hipHostMallocDefault));
     e->logits_gpu = GPU(float, e->embeddings->shape[1]);
     e->ids = GPU(int, batch * selected);
     e->counts = GPU(int, experts);
@@ -651,6 +677,9 @@ void engine_close(Engine *e) {
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->event[i]));
         free(e->profile);
     }
+    if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
+    HIP(hipHostFree(e->position_host));
+    HIP(hipHostFree(e->logits_host));
     HIP(hipModuleUnload(e->module));
     HIP(hipStreamDestroy(e->stream));
     HIP(hipHostFree(e->embedding_data));
@@ -666,6 +695,43 @@ void engine_close(Engine *e) {
 int engine_position(const Engine *e) { return e->next_pos; }
 int engine_vocab(const Engine *e) { return e->vocab; }
 
+static void enqueue(Engine *e, int count, int stride, bool produce_logits) {
+    HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice, e->stream));
+    float *raw = TEMP(count * width);
+    LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride);
+    float *cur = PERSIST(count * width);
+    normalize(e, cur, raw, e->embedding_norm, width, 1, 0, false);
+    States blocks = {};
+    for (int i = 0; i < 6; ++i) visit(e, i, cur, &blocks, nullptr);
+    size_t activation_bytes = (size_t)count * width * sizeof(float);
+    float *prelude = PERSIST(count * width);
+    HIP(hipMemcpyAsync(prelude, cur, activation_bytes, hipMemcpyDeviceToDevice, e->stream));
+    States prelude_blocks = blocks;
+    for (int pass = 0; pass < 3; ++pass) {
+        States bank = {};
+        if (pass) {
+            for (int i = prelude_blocks.size + 1; i < blocks.size; ++i)
+                bank.pointers[bank.size++] = blocks.pointers[i];
+            bank.pointers[bank.size++] = normalized_state(e, cur, true);
+            HIP(hipMemcpyAsync(cur, prelude, activation_bytes, hipMemcpyDeviceToDevice, e->stream));
+            blocks = prelude_blocks;
+        }
+        int start = pass ? 24 + (pass - 1) * 12 : 6;
+        for (int i = 0; i < 12; ++i)
+            visit(e, start + i, cur, &blocks, pass ? &bank : nullptr);
+    }
+    for (int i = 18; i < 24; ++i) visit(e, i, cur, &blocks, nullptr);
+    if (produce_logits) {
+        cur += (count - 1) * width;
+        for (int i = 0; i < blocks.size; ++i) blocks.pointers[i] += (count - 1) * width;
+        e->n = 1;
+        e->temporary.used = 0;
+        float *mixed = mix_states(e, blocks, normalized_state(e, cur, false), e->output_query, 1);
+        project(e, e->output, rms(e, mixed, e->output_norm, width, 1), e->logits_gpu, 1, false, 1);
+        HIP(hipMemcpyAsync(e->logits_host, e->logits_gpu, e->vocab * sizeof(float), hipMemcpyDeviceToHost, e->stream));
+    }
+}
+
 void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
     if (count <= 0 || count > e->max_batch || count > e->capacity - e->next_pos)
         fail("Batch exceeds model context or microbatch capacity");
@@ -678,43 +744,30 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
         memcpy(e->embedding_data + i * stride, e->embeddings->data + tokens[i] * stride, stride);
     }
     mark(e, PROFILE_MISC);
-    HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice, e->stream));
-    float *raw = TEMP(count * width);
-    LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride);
-    float *cur = PERSIST(count * width);
-    normalize(e, cur, raw, e->embedding_norm, width, 1, 0, -1);
-    States blocks = {};
-    for (int i = 0; i < 6; ++i) cur = visit(e, i, cur, &blocks, nullptr);
-    float *prelude = cur;
-    States prelude_blocks = blocks;
-    for (int pass = 0; pass < 3; ++pass) {
-        States bank = {};
-        if (pass) {
-            for (int i = prelude_blocks.size + 1; i < blocks.size; ++i)
-                bank.pointers[bank.size++] = blocks.pointers[i];
-            bank.pointers[bank.size++] = normalized_state(e, cur);
-            cur = prelude;
-            blocks = prelude_blocks;
+    *e->position_host = e->next_pos;
+    HIP(hipMemcpyAsync(e->position_gpu, e->position_host, sizeof(int), hipMemcpyHostToDevice, e->stream));
+    if (count == 1 && logits && e->enable_graph) {
+        int new_splits = GRID(e->next_pos + 1, span);
+        if (!e->decode_graph || new_splits != e->graph_splits) {
+            if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
+            e->decode_graph = nullptr;
+            hipGraph_t captured;
+            HIP(hipStreamBeginCapture(e->stream, hipStreamCaptureModeThreadLocal));
+            enqueue(e, count, stride, true);
+            HIP(hipStreamEndCapture(e->stream, &captured));
+            HIP(hipGraphInstantiate(&e->decode_graph, captured, nullptr, nullptr, 0));
+            HIP(hipGraphDestroy(captured));
+            e->graph_splits = new_splits;
         }
-        int start = pass ? 24 + (pass - 1) * 12 : 6;
-        for (int i = 0; i < 12; ++i)
-            cur = visit(e, start + i, cur, &blocks, pass ? &bank : nullptr);
-    }
-    for (int i = 18; i < 24; ++i) cur = visit(e, i, cur, &blocks, nullptr);
-    if (logits) {
-        cur += (count - 1) * width;
-        for (int i = 0; i < blocks.size; ++i) blocks.pointers[i] += (count - 1) * width;
-        e->n = 1;
-        e->temporary.used = 0;
-        float *mixed = mix_states(e, blocks, normalized_state(e, cur), e->output_query, 1);
-        project(e, e->output, rms(e, mixed, e->output_norm, width, 1), e->logits_gpu, 1, false, 1);
-        HIP(hipMemcpyAsync(logits, e->logits_gpu, e->vocab * sizeof(float), hipMemcpyDeviceToHost, e->stream));
+        HIP(hipGraphLaunch(e->decode_graph, e->stream));
+    } else {
+        enqueue(e, count, stride, logits != nullptr);
     }
     mark(e, PROFILE_MISC);
     HIP(hipStreamSynchronize(e->stream));
     finish_profile_batch(e, count);
     if (logits)
-        for (int i = 0; i < e->vocab; ++i) logits[i] = 30.f * tanhf(logits[i] / 30.f);
+        for (int i = 0; i < e->vocab; ++i) logits[i] = 30.f * tanhf(e->logits_host[i] / 30.f);
     e->next_pos += count;
 }
 

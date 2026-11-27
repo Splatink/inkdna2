@@ -11,7 +11,7 @@
 
 typedef struct {
     const char *model, *kernels, *file, *prompt, *effort, *dump;
-    int context, batch, generate, bench_prompt, report;
+    int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
     bool raw, benchmark, tokenize, special, gpu_kv;
@@ -27,15 +27,16 @@ static void usage(FILE *out) {
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
         "  -n, --generate N       Maximum generated tokens (default 256, bench 128)\n"
         "  --raw                  Base completion without the chat template\n"
-        "  --effort LEVEL         none, minimal, low, medium, high, or max (default high)\n"
+        "  --effort LEVEL         none, minimal, low, medium, high, xhigh, or max (default high)\n"
         "  --temperature N        Sampling temperature (default 1, bench 0)\n"
         "  --seed N               Set the sampling seed\n"
         "  --model PATH           Override the default GGUF\n"
         "  --context N            Override preset context length\n"
-        "  --batch N              Override prompt microbatch (1–256)\n"
+        "  --batch N              Override prompt microbatch (1–2048)\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
         "  --show-special         Print control tokens along with generated text\n"
-        "  --report-every N       Benchmark window size in tokens (default 256)\n"
+        "  --report-every N       Prefill benchmark window (default 1024)\n"
+        "  --decode-report-every N  Decode benchmark window (default 32)\n"
         "  --prompt-tokens N      Benchmark prompt size (repeat or truncate input)\n"
         "  --dump-logits PATH     Save last prompt logits as little-endian FP32\n",
         out);
@@ -73,14 +74,15 @@ static const char *effort_value(const char *name) {
 static Options options(int argc, char **argv) {
     Options opt = {
         .model = getenv("INK_MODEL"), .kernels = getenv("INK_KERNELS"), .effort = "0.9",
-        .context = 65536, .batch = 64, .generate = 256, .report = 256, .temperature = 1.f,
+        .context = 65536, .batch = 1024, .generate = 256, .report = 1024, .decode_report = 32,
+        .temperature = 1.f,
         .seed = (unsigned)time(nullptr)
     };
     int i = 1;
     if (argc > 1 && !strcmp(argv[1], "64k")) {
         ++i;
     } else if (argc > 1 && !strcmp(argv[1], "64k-low-scratch")) {
-        opt.batch = 16;
+        opt.batch = 128;
         ++i;
     } else if (argc > 1 && !strcmp(argv[1], "bench")) {
         opt.benchmark = true;
@@ -103,9 +105,10 @@ static Options options(int argc, char **argv) {
         else if (IS("--file") || IS("-f")) opt.file = VALUE();
         else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
         else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
-        else if (IS("--batch")) opt.batch = number(VALUE(), 1, 256);
+        else if (IS("--batch")) opt.batch = number(VALUE(), 1, 2048);
         else if (IS("--prompt-tokens")) opt.bench_prompt = number(VALUE(), 1, 1048576);
         else if (IS("--report-every")) opt.report = number(VALUE(), 1, 1048576);
+        else if (IS("--decode-report-every")) opt.decode_report = number(VALUE(), 1, 1048576);
         else if (IS("--seed")) opt.seed = number(VALUE(), 0, INT32_MAX);
         else if (IS("--temperature")) opt.temperature = real_number(VALUE());
         else if (IS("--effort")) opt.effort = effort_value(VALUE());
@@ -218,6 +221,7 @@ int main(int argc, char **argv) {
         size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
+        if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
         Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
@@ -256,7 +260,7 @@ int main(int argc, char **argv) {
             if (engine_position(e) >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate)) break;
             engine_submit(e, &token, 1, logits);
             ++decoded;
-            if (opt.benchmark && (decoded - window >= opt.report || decoded == opt.generate)) {
+            if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
                 double now = seconds();
                 report("decode-window", prefill_end + window, decoded - window, now - window_start);
                 window = decoded;

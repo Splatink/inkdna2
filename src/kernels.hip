@@ -164,7 +164,7 @@ extern "C" __global__ void embedding(const uint8_t *rows, float *out, int stride
 // Norms cover a single token, head, or relative head, according to dim.
 // An L2 limit takes its optional learned elementwise scale before reduction.
 extern "C" __global__ void norm(float *out, const float *x, const float *weight, int dim, int groups,
-                     float epsilon, float clip, int position) {
+                     float epsilon, float clip, const int *position) {
     const int group = blockIdx.x;
     const int j = threadIdx.x;
     const int h = group % groups;
@@ -182,7 +182,7 @@ extern "C" __global__ void norm(float *out, const float *x, const float *weight,
     sum = sums[0];
     if (blockDim.x == 128) sum += sums[1] + sums[2] + sums[3];
     float factor = clip ? clip / fmaxf(sqrtf(sum), clip) : rsqrtf(sum / dim + epsilon);
-    if (position >= 0) factor *= 1.f + 0.1f * logf(fmaxf(1.f, (position + group / groups + 1) / 8192.f));
+    if (position) factor *= 1.f + 0.1f * logf(fmaxf(1.f, (*position + group / groups + 1) / 8192.f));
     for (int i = j; i < dim; i += blockDim.x)
         out[group * dim + i] = in[i] * factor * (weight ? weight[h * dim + i] : 1.f);
 }
@@ -218,12 +218,44 @@ extern "C" __global__ void mix(float *out, States states, const float *queries, 
     }
 }
 
-extern "C" __global__ void control_input(float *out, const float *activation, const float *message, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n * width) return;
-    const int token = i / width, col = i % width;
-    out[token * 2 * width + col] = activation[i];
-    out[token * 2 * width + width + col] = message[i];
+extern "C" __global__ void control_input(float *out, const float *activation, const float *message) {
+    const int token = blockIdx.x;
+    const int thread = threadIdx.x;
+    const float *a = activation + token * width;
+    const float *b = message + token * width;
+    float sum_a = 0, sum_b = 0;
+    for (int i = thread; i < width; i += 128) {
+        sum_a = fmaf(a[i], a[i], sum_a);
+        sum_b = fmaf(b[i], b[i], sum_b);
+    }
+    sum_a = wave_sum(sum_a);
+    sum_b = wave_sum(sum_b);
+    __shared__ float local_a[4], local_b[4];
+    if (thread % wave == 0) {
+        local_a[thread / wave] = sum_a;
+        local_b[thread / wave] = sum_b;
+    }
+    __syncthreads();
+    sum_a = local_a[0] + (local_a[1] + local_a[2] + local_a[3]);
+    sum_b = local_b[0] + (local_b[1] + local_b[2] + local_b[3]);
+    const float scale_a = rsqrtf(sum_a / width + 1e-6f);
+    const float scale_b = rsqrtf(sum_b / width + 1e-6f);
+    float *destination = out + token * width * 2;
+    for (int i = thread; i < width; i += 128) {
+        destination[i] = a[i] * scale_a;
+        destination[width + i] = b[i] * scale_b;
+    }
+}
+
+extern "C" __global__ void control_single(float *out, const float *message, const float *latent,
+                                          Matrix gain, Matrix forget) {
+    int row = blockIdx.x * 4 + threadIdx.x / wave;
+    int lane = threadIdx.x % wave;
+    const float *g = (const float *)matrix_row(gain, 0, row);
+    const float *f = (const float *)matrix_row(forget, 0, row);
+    float prediction = wave_sum(g[lane] * latent[lane] + g[lane + wave] * latent[lane + wave]);
+    float retention = wave_sum(f[lane] * latent[lane] + f[lane + wave] * latent[lane + wave]);
+    if (!lane) out[row] = (1.f - tanhf(retention)) * out[row] + tanhf(prediction) * message[row];
 }
 
 extern "C" __global__ void control_output(float *out, const float *message, const float *gain, const float *forget, int elements) {
@@ -366,11 +398,11 @@ __device__ static float *cache_row(Cache cache, int position, int head) {
     return base + (size_t)row * 2 * kv_width + head * 2 * head_dim;
 }
 
-extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, int start) {
+extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start) {
     int token = blockIdx.y;
     int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c < kv_width) {
-        float *p = cache_row(cache, start + token, c / head_dim) + c % head_dim;
+        float *p = cache_row(cache, *start + token, c / head_dim) + c % head_dim;
         p[0] = k[token * kv_width + c];
         p[head_dim] = v[token * kv_width + c];
     }
@@ -391,7 +423,8 @@ extern "C" __global__ void relative_scores(float *out, const float *r, const flo
 // Split-K Flash Attention. The online softmax includes the sink as one
 // extra entry whose value is zero. Merge normalizers before dividing.
 extern "C" __global__ void attention_parts(float *partial, Cache cache, const float *q, const float *bias,
-                                const float *sinks, int start, int window) {
+                                const float *sinks, const int *position, int offset, int window) {
+    int start = *position + offset;
     int token = blockIdx.y, head = blockIdx.x, split = blockIdx.z, lane = threadIdx.x;
     int pos = start + token;
     int first = (window ? max(0, pos - window + 1) : 0) + split * span;
@@ -437,7 +470,8 @@ __device__ static float wave_max(float value) {
 // query heads sharing the same KV head. LDS changes the layout between QK
 // (lanes are keys) and PV (lanes are value features).
 extern "C" __global__ void attention_prefill(float *partial, Cache cache, const float *q, const float *bias,
-                                             const float *sinks, int start, int window, int batch) {
+                                             const float *sinks, const int *position, int offset, int window, int batch) {
+    int start = *position + offset;
     enum { key_tile = 32, group_size = heads / kv_heads, queries = query_tile * group_size };
     const int kv_head = blockIdx.x;
     const int token0 = blockIdx.y * query_tile;
