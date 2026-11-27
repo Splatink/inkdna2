@@ -189,7 +189,7 @@ void bonsai_weights_close(BonsaiWeights *w) {
 #define BONSAI_KERNELS(X) \
     X(bonsai_embedding) X(bonsai_rotate) X(vector_143) X(vector_0) X(tiled_143) X(tiled_0) X(norm) \
     X(bonsai_conv_step) X(bonsai_delta) X(bonsai_split_q) X(bonsai_rope_text) X(bonsai_rope_image) \
-    X(bonsai_kv_store) X(bonsai_kv_store_q4) X(bonsai_attention) X(bonsai_attention_merge) X(bonsai_swiglu) X(bonsai_residual)
+    X(bonsai_kv_store) X(bonsai_kv_store_q4) X(bonsai_attention) X(bonsai_attention_four) X(bonsai_attention_merge) X(bonsai_swiglu) X(bonsai_residual)
 #define ENUM(name) K_##name,
 enum { BONSAI_KERNELS(ENUM) kernel_count };
 #undef ENUM
@@ -438,8 +438,12 @@ static void full_step(Bonsai *e, const BonsaiLayer *layer, int index, int count,
         const float *q = e->q + (size_t)token * bonsai_value;
         const float *gate = e->gate + (size_t)token * bonsai_value;
         float *out = e->p + (size_t)token * bonsai_value;
-        ROWS(bonsai_attention, bonsai_heads * pitch, rows, bonsai_head,
-             &e->attention_parts, &q, &k, &v, &position, &pitch, &e->q4);
+        if (rows == bonsai_attention_rows)
+            LAUNCH(bonsai_attention_four, bonsai_heads * pitch, bonsai_head,
+                   &e->attention_parts, &q, &k, &v, &position, &pitch, &e->q4);
+        else
+            ROWS(bonsai_attention, bonsai_heads * pitch, rows, bonsai_head,
+                 &e->attention_parts, &q, &k, &v, &position, &pitch, &e->q4);
         ROWS(bonsai_attention_merge, bonsai_heads, rows, bonsai_head,
              &out, &e->attention_parts, &gate, &position, &pitch);
     }

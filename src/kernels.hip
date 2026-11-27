@@ -1110,6 +1110,78 @@ extern "C" __global__ void bonsai_attention(float *parts, const float *q,
     }
 }
 
+// Four consecutive queries for one head reuse each decoded K and V value.
+extern "C" __global__ void bonsai_attention_four(float *parts, const float *q,
+                                                  const uint8_t *k, const uint8_t *v,
+                                                  int position, int pitch, bool q4) {
+    const int head = blockIdx.x / pitch;
+    const int start = (blockIdx.x % pitch) * bonsai_attention_tile;
+    const int i = threadIdx.x, lane = i % wave;
+    const int kv = head / (bonsai_heads / bonsai_kv_heads);
+    const int last = min(bonsai_attention_tile, position + bonsai_attention_rows - start);
+    __shared__ float scores[bonsai_attention_rows][bonsai_attention_tile];
+    float query[bonsai_attention_rows][bonsai_head / wave];
+    #pragma unroll
+    for (int r = 0; r < bonsai_attention_rows; ++r)
+        for (int d = 0; d < bonsai_head / wave; ++d)
+            query[r][d] = q[r * bonsai_value + head * bonsai_head + d * wave + lane];
+    for (int p = i / wave; p < last; p += bonsai_head / wave) {
+        float dot[bonsai_attention_rows] = {};
+        for (int d = 0; d < bonsai_head / wave; ++d) {
+            float key = bonsai_cache_value(k, start + p, kv, d * wave + lane, q4);
+            #pragma unroll
+            for (int r = 0; r < bonsai_attention_rows; ++r)
+                dot[r] = fmaf(query[r][d], key, dot[r]);
+        }
+        #pragma unroll
+        for (int r = 0; r < bonsai_attention_rows; ++r) {
+            float score = wave_sum(dot[r]) / 16.f;
+            if (!lane) scores[r][p] = score;
+        }
+    }
+    __syncthreads();
+    int counts[bonsai_attention_rows];
+    float maxima[bonsai_attention_rows];
+    #pragma unroll
+    for (int r = 0; r < bonsai_attention_rows; ++r) {
+        int count = min(bonsai_attention_tile, position + r - start + 1);
+        counts[r] = count;
+        float maximum = lane < count ? scores[r][lane] : -INFINITY;
+        if (lane + wave < count) maximum = fmaxf(maximum, scores[r][lane + wave]);
+        for (int delta = wave / 2; delta; delta /= 2)
+            maximum = fmaxf(maximum, __shfl_xor(maximum, delta, wave));
+        maxima[r] = maximum;
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int r = 0; r < bonsai_attention_rows; ++r)
+        if (i < counts[r]) scores[r][i] = expf(scores[r][i] - maxima[r]);
+    __syncthreads();
+
+    float result[bonsai_attention_rows] = {};
+    for (int p = 0; p < last; ++p) {
+        float value = bonsai_cache_value(v, start + p, kv, i, q4);
+        #pragma unroll
+        for (int r = 0; r < bonsai_attention_rows; ++r)
+            if (p < counts[r]) result[r] = fmaf(scores[r][p], value, result[r]);
+    }
+    #pragma unroll
+    for (int r = 0; r < bonsai_attention_rows; ++r) {
+        int count = counts[r];
+        float sum = lane < count ? scores[r][lane] : 0.f;
+        if (lane + wave < count) sum += scores[r][lane + wave];
+        sum = wave_sum(sum);
+        if (count > 0) {
+            float *record = parts + ((size_t)r * gridDim.x + blockIdx.x) * bonsai_attention_record;
+            record[i] = result[r];
+            if (!i) {
+                record[bonsai_head] = maxima[r];
+                record[bonsai_head + 1] = sum;
+            }
+        }
+    }
+}
+
 extern "C" __global__ void bonsai_attention_merge(float *out, const float *parts, const float *gate, int position, int pitch) {
     int head = blockIdx.x, i = threadIdx.x;
     int tiles = (position + (int)blockIdx.y) / bonsai_attention_tile + 1;

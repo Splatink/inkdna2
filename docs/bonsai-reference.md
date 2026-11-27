@@ -514,3 +514,28 @@ the FP64 calculation within 2.53e-7. Text tokenizer parity also passed.
 The first full image CLI run failed to allocate the text model while
 the 64K benchmark held its own copy in VRAM. End-to-end image response
 verification awaits an independent GPU run.
+
+## Sharing KV across four query rows
+
+Four-row attention tiles now reuse each decoded key and value across
+the four causal queries for a head. Smaller groups and single-token
+decode use the existing kernel. Softmax still uses each row's own
+last visible position.
+
+```bash
+./build.sh
+cc -O2 -std=c23 -D_GNU_SOURCE -D__HIP_PLATFORM_AMD__ -Wall -Wextra -Isrc \
+    tests/verify_bonsai_attention.c src/common.c -lamdhip64 -lm -o "$out/verify-bonsai-attention"
+"$out/verify-bonsai-attention" build/kernels.co --timing
+```
+
+The synthetic probe compared four query rows against the earlier
+one-row-per-workgroup kernel with shared test inputs and tile reduction.
+FP16 and Q4_0 outputs were byte-identical at starting KV positions 62,
+511, and 8,188, including groups that straddled a tile boundary.
+At 8,188 prior positions, a ten-launch GPU event sample dropped from
+4.59 to 1.62 ms per FP16 launch and from 4.14 to 1.47 ms per Q4_0 launch.
+These are kernel-only measurements taken while the earlier 64K
+benchmark was running. The probe overlapped the benchmark after its
+28,672-position report. End-to-end throughput for this kernel is
+pending an independent run.
