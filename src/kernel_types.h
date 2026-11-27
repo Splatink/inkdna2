@@ -6,7 +6,7 @@
 enum {
     wave = 32, width = 2304, experts = 128, selected = 8, inner = 1152,
     heads = 24, kv_heads = 8, head_dim = 128, kv_width = 1024,
-    relative = 16, extent = 1024, span = 128, query_tile = 4, part_size = head_dim + 2
+    relative = 16, extent = 1024, span = 128, query_tile = 8, part_size = head_dim + 2
 };
 
 typedef struct {
@@ -15,8 +15,9 @@ typedef struct {
     unsigned type, stride;
     const float *scales;
     const uint8_t *mapped_weights, *host_weights, *staged;
+    const int16_t *expert_map;
     int hot_experts;
-    bool staged_by_slot;
+    bool staged_by_slot, fused_situ;
 } Matrix;
 
 typedef struct {

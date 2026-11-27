@@ -21,7 +21,7 @@ Install a C23 compiler with the C23 standard headers, the HIP compiler and AMD r
 
 The model defaults to `~/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf`. Use `--model PATH` or set `INK_MODEL` to change it. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
-The context size counts both prompt and generated tokens. Generation stops at the context limit. The default placement keeps the weights on the GPU and maps any FP32 full-attention cache beyond available VRAM into RAM. `--gpu-kv` puts the full cache in VRAM and moves expert weights to RAM as needed. These policies trade off PCIe traffic. Both retain the original packed weights and FP32 KV values.
+The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. All placements retain the original packed weights and FP32 KV values.
 
 ## Verify and benchmark
 

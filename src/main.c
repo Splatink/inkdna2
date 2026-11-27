@@ -10,11 +10,11 @@
 #include <unistd.h>
 
 typedef struct {
-    const char *model, *kernels, *file, *prompt, *effort, *dump;
+    const char *model, *kernels, *file, *prompt, *effort, *dump, *profile, *record_experts;
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv;
 } Options;
 
 static void usage(FILE *out) {
@@ -34,6 +34,9 @@ static void usage(FILE *out) {
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–2048)\n"
         "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
+        "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
+        "  --expert-profile PATH  Use routing frequencies for expert residency with --gpu-kv\n"
+        "  --record-experts PATH   Save the routing frequencies from this run\n"
         "  --show-special         Print control tokens along with generated text\n"
         "  --report-every N       Prefill benchmark window (default 1024)\n"
         "  --decode-report-every N  Decode benchmark window (default 32)\n"
@@ -116,11 +119,15 @@ static Options options(int argc, char **argv) {
         else if (IS("--dump-logits")) opt.dump = VALUE();
         else if (IS("--raw")) opt.raw = true;
         else if (IS("--gpu-kv")) opt.gpu_kv = true;
+        else if (IS("--adaptive-kv")) opt.adaptive_kv = true;
+        else if (IS("--expert-profile")) opt.profile = VALUE();
+        else if (IS("--record-experts")) opt.record_experts = VALUE();
         else if (IS("--show-special")) opt.special = true;
         else fail("Unknown argument %s (see --help)", a);
 #undef VALUE
 #undef IS
     }
+    if (opt.gpu_kv && opt.adaptive_kv) fail("Choose --gpu-kv or --adaptive-kv");
     if (opt.file && opt.prompt) fail("Use either --file or --prompt");
     if (!opt.benchmark && opt.bench_prompt) fail("--prompt-tokens requires bench mode");
     if (!opt.model || !opt.kernels) fail("Use ./run.sh or set both INK_MODEL and INK_KERNELS");
@@ -192,12 +199,12 @@ int main(int argc, char **argv) {
     Options opt = options(argc, argv);
     Gguf g = gguf_open(opt.model);
     Tokenizer *t = tokenizer_open(&g);
+    char *interactive = nullptr;
     if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {
         fputs("Prompt> ", stderr);
-        char *line = nullptr;
         size_t capacity = 0;
-        if (getline(&line, &capacity, stdin) < 0) fail("No prompt supplied");
-        opt.prompt = line;
+        if (getline(&interactive, &capacity, stdin) < 0) fail("No prompt supplied");
+        opt.prompt = interactive;
     }
     const char *default_prompt =
         "The quick brown fox jumps over the lazy dog. The sentence uses each letter of the English alphabet. "
@@ -222,7 +229,8 @@ int main(int argc, char **argv) {
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv);
+        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv,
+                                opt.profile, opt.record_experts);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
         double start = seconds(), window_start = start;
@@ -245,6 +253,9 @@ int main(int argc, char **argv) {
         report("prefill", 0, tokens.count, seconds() - start);
         if (opt.dump) save_logits(opt.dump, logits, vocab);
         unsigned rng = opt.seed ? opt.seed : 1;
+        double preparation = seconds();
+        if (engine_prepare_decode(e, opt.generate))
+            fprintf(stderr, "Decode placement setup %.3f s\n", seconds() - preparation);
         start = window_start = seconds();
         int decoded = 0, emitted = 0;
         int prefill_end = engine_position(e);
@@ -273,6 +284,7 @@ int main(int argc, char **argv) {
         engine_close(e);
     }
     if (opt.file || (!opt.prompt && !opt.benchmark)) free((char *)prompt.data);
+    free(interactive);
     free(tokens.data);
     tokenizer_close(t);
     gguf_close(&g);

@@ -27,3 +27,12 @@ best = [max(range(len(a)), key=a.__getitem__) for a in (x, y)]
 assert best == [68014, 68014], f"Unexpected greedy tokens: {best}"
 print(f"Tokenizer, graph replay and batch consistency passed. Maximum logit difference: {diff:g}")
 PY
+
+./run.sh --raw -p "$prompt" --temperature 0 --show-special --context 4096 --batch 32 -n 8 > "$tmp/direct-text"
+INK_KV_DEVICE_TOKENS=8 ./run.sh --adaptive-kv --raw -p "$prompt" --temperature 0 --show-special \
+    --context 4096 --batch 32 -n 8 --record-experts "$tmp/experts" > "$tmp/adaptive-text"
+cmp -- "$tmp/direct-text" "$tmp/adaptive-text"
+awk '{ count[$1] += $3 } END {
+    for (i = 0; i < 48; ++i) if (count[i] != 30 * 8) exit 1
+}' "$tmp/experts"
+printf '%s\n' 'Adaptive KV migration preserved generated tokens and all expert visits.'

@@ -38,7 +38,7 @@ typedef struct {
 
 #define KERNELS(X) \
     X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
-    X(add) X(gate_attention) X(route) X(situ) X(combine) X(save_kv) X(relative_scores) \
+    X(add) X(gate_attention) X(route) X(combine) X(save_kv) X(relative_scores) \
     X(attention_parts) X(attention_decode_gqa) X(attention_prefill) X(attention_merge) X(attention_merge_long)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
@@ -50,6 +50,9 @@ struct Engine {
     int capacity, max_batch, vocab, next_pos, n;
     hipStream_t stream;
     hipModule_t module;
+    unsigned *expert_usage;
+    const char *record_experts, *expert_profile;
+    bool adaptive_kv;
     Profile *profile;
     hipGraphExec_t decode_graph;
     int graph_splits;
@@ -63,6 +66,7 @@ struct Engine {
     const uint8_t **device;
     struct {
         const uint8_t *mapped, *host;
+        const int16_t *map;
         unsigned hot;
     } *placements;
     uint8_t *weight_stage;
@@ -73,6 +77,7 @@ struct Engine {
     Matrix output;
     uint8_t *embedding_stage, *embedding_data;
     float *partials, *bias, *logits_gpu, *routing_weights, *kv_stage;
+    void *full_device, *full_host, *weight_pool;
     size_t kv_stage_bytes;
     int *ids, *counts, *pairs;
 };
@@ -130,6 +135,18 @@ static void *gpu_memory(Engine *e, size_t bytes, bool mapped) {
     if (mapped) HIP(hipHostMalloc(&p, bytes, hipHostMallocMapped));
     else HIP(hipMalloc(&p, bytes));
     return keep_gpu(e, p, mapped);
+}
+
+static void release_gpu(Engine *e, void *p) {
+    if (!p) return;
+    for (size_t i = 0; i < e->allocation_count; ++i) {
+        if (e->allocations[i].ptr != p) continue;
+        if (e->allocations[i].mapped) HIP(hipHostFree(p));
+        else HIP(hipFree(p));
+        e->allocations[i] = e->allocations[--e->allocation_count];
+        return;
+    }
+    fail("Untracked GPU allocation");
 }
 
 #define GPU(type, count) gpu_memory(e, sizeof(type) * (size_t)(count), false)
@@ -214,7 +231,7 @@ static Matrix matrix(Engine *e, const char *key, int cols, int rows, bool routed
         .data = e->device[ix], .cols = cols, .rows = rows, .type = t->type, .stride = t->row_bytes,
         .scales = gguf_find_tensor(e->model, scale) ? weights(e, scale, routed ? experts : 1) : nullptr,
         .mapped_weights = e->placements[ix].mapped, .host_weights = e->placements[ix].host,
-        .hot_experts = e->placements[ix].hot
+        .expert_map = e->placements[ix].map, .hot_experts = e->placements[ix].hot
     };
 }
 
@@ -263,19 +280,79 @@ static size_t aligned_weight(const Tensor *t) {
     return (t->bytes + 255) & ~(size_t)255;
 }
 
-static int spill_priority(const Tensor *t) {
+static int expert_tensor_layer(const Tensor *t) {
     if (t->rank != 3 || t->shape[2] != experts || t->name.size < 7 ||
         memcmp(t->name.data, "blk.", 4)) return -1;
     const char *p = t->name.data + 4;
     if (p[0] < '0' || p[0] > '9') return -1;
     int layer = *p++ - '0';
     if (*p >= '0' && *p <= '9') layer = layer * 10 + *p - '0';
-    return layer < 6 || layer >= 18 ? 0 : 1;
+    return layer < 24 ? layer : -1;
 }
 
-static void upload_weights(Engine *e, bool spill_experts) {
+typedef struct { int layer, expert; double cost; } SpillCandidate;
+
+static int compare_spill(const void *a, const void *b) {
+    const SpillCandidate *x = a, *y = b;
+    if (x->cost != y->cost) return x->cost < y->cost ? -1 : 1;
+    if (x->expert != y->expert) return y->expert - x->expert;
+    return x->layer - y->layer;
+}
+
+static void read_usage(const char *path, double usage[24][experts]) {
+    FILE *file = fopen(path, "r");
+    if (!file) fail("Cannot open expert usage profile %s", path);
+    unsigned layer, expert;
+    unsigned long long count;
+    int status;
+    while ((status = fscanf(file, "%u %u %llu", &layer, &expert, &count)) == 3) {
+        if (layer >= 48 || expert >= experts) fail("Invalid layer or expert in profile %s", path);
+        usage[physical_layer(layer)][expert] += count;
+    }
+    if (status != EOF || ferror(file)) fail("Invalid expert usage profile %s", path);
+    fclose(file);
+}
+
+static size_t padded_bytes(size_t bytes) { return (bytes + 255) & ~(size_t)255; }
+
+static void plan_spill(Engine *e, const char *profile, size_t bytes, size_t available, bool cold[24][experts]) {
+    size_t per_expert[24] = {};
+    for (size_t i = 0; i < e->model->tensor_count; ++i) {
+        const Tensor *t = &e->model->tensors[i];
+        int layer = expert_tensor_layer(t);
+        if (layer >= 0) per_expert[layer] += t->bytes / experts;
+    }
+    double usage[24][experts] = {};
+    if (profile) {
+        read_usage(profile, usage);
+    } else if (e->expert_usage && e->next_pos) {
+        unsigned visits[48][experts];
+        HIP(hipMemcpy(visits, e->expert_usage, sizeof visits, hipMemcpyDeviceToHost));
+        for (int slot = 0; slot < 48; ++slot)
+            for (int k = 0; k < experts; ++k)
+                usage[physical_layer(slot)][k] += visits[slot][k];
+    } else {
+        for (int i = 0; i < 24; ++i)
+            for (int k = 0; k < experts; ++k) usage[i][k] = i < 6 || i >= 18 ? 1 : 3;
+    }
+    SpillCandidate order[24 * experts];
+    size_t size = 0;
+    for (int i = 0; i < 24; ++i)
+        for (int k = 0; k < experts; ++k)
+            if (per_expert[i]) order[size++] = (SpillCandidate){i, k, usage[i][k] / per_expert[i]};
+    qsort(order, size, sizeof *order, compare_spill);
+    for (size_t i = 0; i < size && bytes > available; ++i) {
+        int layer = order[i].layer;
+        cold[layer][order[i].expert] = true;
+        bytes -= per_expert[layer];
+    }
+    if (bytes > available) fail("Insufficient VRAM for dense weights with device KV");
+}
+
+static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
     const size_t count = e->model->tensor_count;
-    uint8_t *host_counts = allocate(count, sizeof *host_counts);
+    bool cold[24][experts] = {};
+    unsigned choices[24] = {};
     size_t bytes = 0, host_bytes = 0, max_spill = 0;
     for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
@@ -286,23 +363,24 @@ static void upload_weights(Engine *e, bool spill_experts) {
         HIP(hipMemGetInfo(&free, &total));
         const size_t reserve = 448ul << 20;
         size_t available = free > reserve ? free - reserve : 0;
-        for (int priority = 0; priority < 2 && bytes > available; ++priority) {
-            for (size_t i = 0; i < count && bytes > available; ++i) {
-                const Tensor *t = &e->model->tensors[i];
-                if (spill_priority(t) != priority) continue;
-                const size_t expert_bytes = t->bytes / experts;
-                size_t needed = GRID(bytes - available, expert_bytes);
-                if (needed > experts) needed = experts;
-                host_counts[i] = needed;
-                if (max_spill < expert_bytes * needed) max_spill = expert_bytes * needed;
-                host_bytes += ((expert_bytes * needed + 255) & ~(size_t)255);
-                bytes -= aligned_weight(t) - ((expert_bytes * (experts - needed) + 255) & ~(size_t)255);
-            }
+        if (available > count * 256) available -= count * 256;
+        plan_spill(e, profile, bytes, available, cold);
+        for (int i = 0; i < 24; ++i)
+            for (int k = 0; k < experts; ++k) choices[i] += cold[i][k];
+        for (size_t i = 0; i < count; ++i) {
+            const Tensor *t = &e->model->tensors[i];
+            int layer = expert_tensor_layer(t);
+            if (layer < 0 || !choices[layer]) continue;
+            size_t expert_bytes = t->bytes / experts;
+            size_t host_weight_bytes = expert_bytes * choices[layer];
+            if (max_spill < host_weight_bytes) max_spill = host_weight_bytes;
+            host_bytes += padded_bytes(host_weight_bytes);
+            bytes -= aligned_weight(t) - padded_bytes(expert_bytes * (experts - choices[layer]));
         }
-        if (bytes > available) fail("Insufficient VRAM for dense weights with device KV");
     }
 
     uint8_t *pool = GPU(uint8_t, bytes);
+    e->weight_pool = pool;
     void *host_base = nullptr;
     if (host_bytes) HIP(hipHostMalloc(&host_base, host_bytes, hipHostMallocMapped));
     uint8_t *host_raw = host_base;
@@ -310,28 +388,52 @@ static void upload_weights(Engine *e, bool spill_experts) {
     e->device = allocate(count, sizeof *e->device);
     e->placements = allocate(count, sizeof *e->placements);
 
+    int16_t *expert_maps = max_spill ? GPU(int16_t, 24 * experts) : nullptr;
+    for (int layer = 0; layer < 24; ++layer) {
+        if (!choices[layer]) continue;
+        int16_t indices[experts];
+        int host_slot = 0, device_slot = 0;
+        for (int k = 0; k < experts; ++k)
+            indices[k] = cold[layer][k] ? -++host_slot : device_slot++;
+        HIP(hipMemcpy(expert_maps + layer * experts, indices, sizeof indices, hipMemcpyHostToDevice));
+    }
+    uint8_t *hot_buffer = nullptr;
+    size_t hot_capacity = 0;
     for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
         if (t == e->embeddings) continue;
         e->device[i] = pool;
-        size_t data_bytes = t->bytes;
-        int cold = host_counts[i];
-        if (cold) {
-            size_t per_expert = t->bytes / experts;
-            int hot = experts - cold;
-            data_bytes = per_expert * hot;
-            size_t cold_bytes = per_expert * cold;
-            memcpy(host_raw, t->data + data_bytes, cold_bytes);
-            e->placements[i].mapped = host_device;
-            e->placements[i].host = host_raw;
-            e->placements[i].hot = hot;
-            size_t padded = (cold_bytes + 255) & ~(size_t)255;
-            host_raw += padded;
-            host_device += padded;
+        int layer = expert_tensor_layer(t);
+        unsigned cold_count = layer < 0 ? 0 : choices[layer];
+        if (!cold_count) {
+            HIP(hipMemcpy(pool, t->data, t->bytes, hipMemcpyHostToDevice));
+            pool += aligned_weight(t);
+            continue;
         }
-        if (data_bytes) HIP(hipMemcpy(pool, t->data, data_bytes, hipMemcpyHostToDevice));
-        pool += (data_bytes + 255) & ~(size_t)255;
+        size_t per_expert = t->bytes / experts;
+        size_t hot_bytes = per_expert * (experts - cold_count);
+        size_t cold_bytes = per_expert * cold_count;
+        if (hot_bytes > hot_capacity) {
+            uint8_t *next = realloc(hot_buffer, hot_bytes);
+            if (!next) fail("Cannot allocate hot expert packing buffer");
+            hot_buffer = next;
+            hot_capacity = hot_bytes;
+        }
+        for (int k = 0, h = 0, c = 0; k < experts; ++k) {
+            uint8_t *target = cold[layer][k] ? host_raw + c++ * per_expert : hot_buffer + h++ * per_expert;
+            memcpy(target, t->data + k * per_expert, per_expert);
+        }
+        if (hot_bytes) HIP(hipMemcpy(pool, hot_buffer, hot_bytes, hipMemcpyHostToDevice));
+        e->placements[i].mapped = host_device;
+        e->placements[i].host = host_raw;
+        e->placements[i].map = expert_maps + layer * experts;
+        e->placements[i].hot = experts - cold_count;
+        size_t padded = padded_bytes(cold_bytes);
+        host_raw += padded;
+        host_device += padded;
+        pool += padded_bytes(hot_bytes);
     }
+    free(hot_buffer);
     if (max_spill && !getenv("INK_NO_WEIGHT_STAGE")) {
         const size_t upper = 320ul << 20, lower = 24ul << 20;
         size_t stage_bytes = max_spill < lower ? lower : max_spill > upper ? upper : max_spill;
@@ -347,7 +449,6 @@ static void upload_weights(Engine *e, bool spill_experts) {
             hip_check(error, "Expert staging allocation");
         }
     }
-    free(host_counts);
     fprintf(stderr, "Weights %zu MiB VRAM, %zu MiB mapped host\n", bytes >> 20, host_bytes >> 20);
 }
 
@@ -400,6 +501,7 @@ static void prepare_layers(Engine *e) {
         snprintf(router_bias, sizeof router_bias, "blk.%d.exp_probs_b.bias", i);
         if (gguf_find_tensor(e->model, router_bias)) l->router_bias = weights(e, router_bias, experts);
         l->up = layer_matrix(e, i, "ffn_gate_up_exps", width, inner * 2, true);
+        l->up.fused_situ = true;
         l->down = layer_matrix(e, i, "ffn_down_exps", inner, width, true);
         if (i >= 6 && i < 18) {
             l->message_query = W("loop_msg_query", 4 * width);
@@ -476,6 +578,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     }
     if (!resident) fail("No VRAM available for full-attention KV");
     float *device = keep_gpu(e, raw, false);
+    e->full_device = raw;
     if (stage_rows) {
         e->kv_stage = device + (size_t)resident * full_count * row_floats;
         e->kv_stage_bytes = (size_t)stage_rows * row_bytes;
@@ -485,6 +588,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     void *host_base = nullptr;
     if (tail_rows) HIP(hipHostMalloc(&host_base, tail_rows * full_count * sizeof(float), hipHostMallocMapped));
     float *host = host_base ? keep_gpu(e, host_base, true) : nullptr;
+    e->full_host = host_base;
     float *host_raw = host_base;
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
@@ -610,7 +714,7 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
                        &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
             }
         } else {
-            LAUNCH(attention_prefill, kv_heads, GRID(count, query_tile), splits, 128, 1,
+            LAUNCH(attention_prefill, kv_heads, GRID(count, query_tile), splits, wave * query_tile, 1,
                    &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window, &count);
         }
         if (splits >= 64) {
@@ -629,19 +733,18 @@ static float *attention(Engine *e, const Layer *l, SequenceLayer *s, float *cons
     return out;
 }
 
-static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x) {
+static float *feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x, int slot) {
     mark(e, PROFILE_MISC);
     const float *input = rms(e, x, l->ffn_norm, width, 1);
     const float *router = multiply(e, l->router, input);
     if (e->n > 1) HIP(hipMemsetAsync(e->counts, 0, experts * sizeof(int), e->stream));
+    unsigned *usage = e->expert_usage ? e->expert_usage + slot * experts : nullptr;
     LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias,
-           &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n);
+           &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n, &usage);
     mark(e, PROFILE_ROUTING);
     int hidden_size = e->n * selected * inner;
-    float *gate_up = TEMP(2 * hidden_size);
-    project(e, l->up, input, gate_up, e->n, true, selected);
     float *hidden = TEMP(hidden_size);
-    ELEMENTS(situ, hidden_size, &hidden, &gate_up, &hidden_size);
+    project(e, l->up, input, hidden, e->n, true, selected);
     float *down = TEMP((size_t)e->n * selected * width);
     project(e, l->down, hidden, down, e->n, true, 1);
     int elements = e->n * width;
@@ -698,17 +801,20 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
     const float *ffn_state = normalized_state(e, retained, false);
     float *ffn = mix_states(e, *blocks, ffn_state, l->ffn_mix, 1);
     if (message) control(e, ffn, message + 3 * elements, l->controllers[3]);
-    const float *after_ffn = feed_forward(e, l, s, ffn);
+    const float *after_ffn = feed_forward(e, l, s, ffn, slot);
     ELEMENTS(add, elements, &cur, &retained, &after_ffn, &elements);
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv) {
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv,
+                    const char *profile, const char *record_experts) {
     if (context <= 0 || batch <= 0 || batch > 2048) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;
     e->embeddings = gguf_tensor(model, "token_embd.weight");
     e->capacity = context;
     e->max_batch = batch;
+    e->adaptive_kv = adaptive_kv;
+    e->expert_profile = profile;
     e->vocab = gguf_u32(model, "inkling2_loop.vocab_size_unpadded");
     check_model(e);
 
@@ -723,8 +829,8 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->event[i]));
     }
     prepare_kernels(e, kernels);
-    if (!gpu_kv) upload_weights(e, false);
-    e->temporary.limit = (size_t)batch * 78000;
+    if (!gpu_kv) upload_weights(e, false, nullptr);
+    e->temporary.limit = (size_t)batch * 64000;
     e->persistent.limit = (size_t)batch * width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
@@ -744,10 +850,62 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->counts = GPU(int, experts);
     e->pairs = GPU(int, batch * experts);
     e->routing_weights = GPU(float, batch * selected);
+    if (record_experts || adaptive_kv) {
+        e->record_experts = record_experts;
+        e->expert_usage = GPU(unsigned, 48 * experts);
+        HIP(hipMemset(e->expert_usage, 0, 48 * experts * sizeof(unsigned)));
+    }
     allocate_sequence(e, gpu_kv);
-    if (gpu_kv) upload_weights(e, true);
+    if (gpu_kv) upload_weights(e, true, profile);
     prepare_layers(e);
     return e;
+}
+
+bool engine_prepare_decode(Engine *e, int tokens) {
+    if (!e->adaptive_kv || !e->full_host || tokens <= 0) return false;
+    int resident = e->sequence[5].cache.resident;
+    int limit = e->next_pos + min_i(tokens, e->capacity - e->next_pos);
+    if (limit <= resident) return false;
+
+    HIP(hipStreamSynchronize(e->stream));
+    if (e->decode_graph) {
+        HIP(hipGraphExecDestroy(e->decode_graph));
+        e->decode_graph = nullptr;
+    }
+
+    // Continue with the same FP32 K/V values and convolution history.
+    // Releasing the packed weight pool makes room for the complete cache.
+    release_gpu(e, e->weight_pool);
+    const size_t row_floats = 2 * kv_width;
+    const size_t limit_per_visit = (size_t)e->capacity * row_floats;
+    float *replacement = GPU(float, 8 * limit_per_visit);
+    int device_rows = min_i(e->next_pos, resident);
+    int host_rows = e->next_pos - device_rows;
+    float *slot_storage = replacement;
+    for (int slot = 0; slot < 48; ++slot) {
+        if (physical_layer(slot) % 6 != 5) continue;
+        SequenceLayer *s = &e->sequence[slot];
+        HIP(hipMemcpyAsync(slot_storage, s->cache.device, device_rows * row_floats * sizeof(float),
+                           hipMemcpyDeviceToDevice, e->stream));
+        if (host_rows)
+            HIP(hipMemcpyAsync(slot_storage + device_rows * row_floats, s->host_tail,
+                               host_rows * row_floats * sizeof(float), hipMemcpyHostToDevice, e->stream));
+        s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity};
+        s->host_tail = nullptr;
+        slot_storage += limit_per_visit;
+    }
+    HIP(hipStreamSynchronize(e->stream));
+    release_gpu(e, e->full_device);
+    release_gpu(e, e->full_host);
+    e->full_host = nullptr;
+    e->full_device = replacement;
+    e->kv_stage = nullptr;
+    free(e->device);
+    free(e->placements);
+    upload_weights(e, true, e->expert_profile);
+    prepare_layers(e);
+    fprintf(stderr, "FP32 cache moved to VRAM for decode\n");
+    return true;
 }
 
 void engine_close(Engine *e) {
@@ -764,6 +922,16 @@ void engine_close(Engine *e) {
         }
         for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->event[i]));
         free(e->profile);
+    }
+    if (e->record_experts) {
+        unsigned counts[48][experts];
+        HIP(hipMemcpy(counts, e->expert_usage, sizeof counts, hipMemcpyDeviceToHost));
+        FILE *file = fopen(e->record_experts, "w");
+        if (!file) fail("Cannot write expert profile %s", e->record_experts);
+        for (int slot = 0; slot < 48; ++slot)
+            for (int k = 0; k < experts; ++k)
+                if (counts[slot][k]) fprintf(file, "%d %d %u\n", slot, k, counts[slot][k]);
+        if (ferror(file) || fclose(file)) fail("Cannot write expert profile %s", e->record_experts);
     }
     if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
     HIP(hipHostFree(e->position_host));
