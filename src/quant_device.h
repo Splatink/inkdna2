@@ -162,6 +162,56 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
             float value = factor * (uint8_t)(code >> (8 * j));
             out[j] = (signs >> j & 1) ? -value : value;
         }
+    } else if (type == 12 || type == 13) {
+        const uint8_t *p = row + column / 256 * (type == 12 ? 144 : 176);
+        const int i = column % 256, group = i / 32;
+        const uint8_t *scales = p + 4;
+        const int a = group < 4 ? scales[group] & 63 :
+            (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4);
+        const int b = group < 4 ? scales[group + 4] & 63 :
+            (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4);
+        const float scale = f16(p) * a;
+        const float min = f16(p + 2) * b;
+        const int offset = (type == 12 ? 16 : 48) + i / 64 * 32 + i % 32;
+        const unsigned shift = group % 2 * 4;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int q = (p[offset + j] >> shift) & 15;
+            if (type == 13) q |= ((p[16 + i % 32 + j] >> group) & 1) << 4;
+            out[j] = scale * q - min;
+        }
+    } else if (type == 14) {
+        const uint8_t *p = row + column / 256 * 210;
+        const int i = column % 256, group = i / 32;
+        const int low = i / 128 * 64 + group % 2 * 32 + i % 32;
+        const int high = 128 + i / 128 * 32 + i % 32;
+        const unsigned low_shift = group % 4 / 2 * 4, high_shift = group % 4 * 2;
+        const float scale = f16(p + 208) * (int8_t)p[192 + i / 16];
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int q = (p[low + j] >> low_shift) & 15;
+            q |= ((p[high + j] >> high_shift) & 3) << 4;
+            out[j] = scale * (q - 32);
+        }
+    } else if (type == 39 || type == 40) {
+        const uint8_t *p = row + (type == 39 ? column / 32 * 17 : column / 64 * 36);
+        int shift, offset;
+        float scale;
+        if (type == 39) {
+            const unsigned e = p[0];
+            scale = __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+            shift = column % 32 / 16 * 4;
+            offset = 1 + column % 16;
+        } else {
+            const int group = column % 64 / 16;
+            const unsigned e = p[group], exponent = (e >> 3) & 15, fraction = e & 7;
+            scale = e == 0x7f ? 0 : exponent ?
+                __uint_as_float((exponent + 119) << 23 | fraction << 20) : fraction * (1.0f / 1024);
+            shift = column % 16 / 8 * 4;
+            offset = 4 + group * 8;
+        }
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = scale * kvalues_fp4[p[offset + j] >> shift & 15];
     } else {
         #pragma unroll
         for (int j = 0; j < 8; ++j) out[j] = decode(type, row, column + j);

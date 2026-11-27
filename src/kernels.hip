@@ -7,52 +7,42 @@ __device__ inline float wave_sum(float value) {
     return __shfl(value, 0, wave);
 }
 
-__device__ static const uint8_t *matrix_row(Matrix m, int expert, int row) {
-    if (m.expert_data) return m.expert_data[expert] + (size_t)row * m.stride;
-    return m.data + ((size_t)expert * m.rows + row) * m.stride;
+__device__ static const uint8_t *matrix_row(Matrix m, int expert, int row, int slot) {
+    const size_t expert_bytes = (size_t)m.rows * m.stride;
+    if (m.mapped_weights && expert >= m.hot_experts) {
+        const int cold = expert - m.hot_experts;
+        const uint8_t *base = m.staged ? m.staged : m.mapped_weights;
+        int item = m.staged_by_slot ? slot : cold;
+        return base + item * expert_bytes + (size_t)row * m.stride;
+    }
+    return m.data + expert * expert_bytes + (size_t)row * m.stride;
 }
 
-// One lane decodes an entire low-bit codeword or packed byte. This
-// amortizes metadata and codebook reads across adjacent float products.
-__device__ __forceinline__ float lowbit_dot(int type, const uint8_t *w, const float *x,
-                                          int columns, int lane) {
+extern "C" __global__ void stage_experts(uint8_t *stage, Matrix m, const int *ids) {
+    const int slot = blockIdx.y;
+    const int expert = ids[slot];
+    if (expert < m.hot_experts) return;
+    const int vectors = m.rows * m.stride / (int)sizeof(uint4);
+    const uint4 *source = (const uint4 *)matrix_row(m, expert, 0, slot);
+    uint4 *target = (uint4 *)stage + (size_t)slot * vectors;
+    const int first = blockIdx.x * 4 * blockDim.x + threadIdx.x;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        int col = first + i * blockDim.x;
+        if (col < vectors) target[col] = source[col];
+    }
+}
+
+// Run one thread per codeword and keep four independent accumulators
+// while decoding and multiplying its eight consecutive weights.
+__device__ __forceinline__ float quantized_dot(int type, const uint8_t *w, const float *x,
+                                              int columns, int lane) {
     float sums[4] = {0};
-    if (type == 19) {
-        for (int block = 0; block < columns / 256; ++block) {
-            const uint8_t *p = w + block * 50;
-            unsigned high = u16(p + 34 + (lane / 4) * 2);
-            unsigned index = p[2 + lane] | ((high >> (3 * (lane % 4)) & 7) << 8);
-            uint64_t code = iq1s_grid[index];
-            const float scale = f16(p) * (2 * ((high >> 12) & 7) + 1);
-            const float delta = high & 0x8000 ? -0.125f : 0.125f;
-            const float *a = x + block * 256 + lane * 8;
-            #pragma unroll
-            for (int j = 0; j < 8; ++j) {
-                int q = (int8_t)(code >> (8 * j));
-                sums[j % 4] = fmaf(a[j], scale * (q + delta), sums[j % 4]);
-            }
-        }
-    } else if (type == 42) {
-        const int position = lane % 16;
-        for (int i = lane * 4; i < columns; i += wave * 4) {
-            const uint8_t *p = w + i / 64 * 18;
-            const unsigned packed = p[2 + position];
-            float scale = f16(p);
-            #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                int q = ((packed >> (2 * j)) & 3) - 1;
-                sums[j] = fmaf(x[i + j], scale * q, sums[j]);
-            }
-        }
-    } else if (type == 8) {
-        const int position = lane % 8;
-        for (int i = lane * 4; i < columns; i += wave * 4) {
-            const uint8_t *p = w + i / 32 * 34;
-            float scale = f16(p);
-            #pragma unroll
-            for (int j = 0; j < 4; ++j)
-                sums[j] = fmaf(x[i + j], scale * (int8_t)p[2 + position * 4 + j], sums[j]);
-        }
+    for (int i = lane * 8; i < columns; i += wave * 8) {
+        float decoded[8];
+        decode_octet(type, w, i, decoded);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) sums[j % 4] = fmaf(x[i + j], decoded[j], sums[j % 4]);
     }
     return (sums[0] + sums[1]) + (sums[2] + sums[3]);
 }
@@ -64,10 +54,10 @@ __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, c
     if (row >= matrix.rows) return;
     const int expert = Routed ? ids[item] : 0;
     const float *x = input + ((size_t)item / input_stride) * matrix.cols;
-    const uint8_t *w = matrix_row(matrix, expert, row);
+    const uint8_t *w = matrix_row(matrix, expert, row, item);
     float value = 0;
-    if (T == 8 || T == 19 || T == 42) {
-        value = lowbit_dot(T, w, x, matrix.cols, lane);
+    if (T != 0 && T != 30) {
+        value = quantized_dot(T, w, x, matrix.cols, lane);
     } else {
         float a = 0, b = 0;
         for (int i = lane; i < matrix.cols; i += 2 * wave) {
@@ -113,7 +103,7 @@ __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix
                 const int k = start + i % depth;
                 float decoded[8] = {0};
                 if (row < matrix.rows && k + 7 < matrix.cols)
-                    decode_octet(type, matrix_row(matrix, expert, row), k, decoded);
+                    decode_octet(type, matrix_row(matrix, expert, row, 0), k, decoded);
                 #pragma unroll
                 for (int j = 0; j < 8; ++j)
                     w[i / depth][i % depth + j] = decoded[j];
@@ -251,8 +241,8 @@ extern "C" __global__ void control_single(float *out, const float *message, cons
                                           Matrix gain, Matrix forget) {
     int row = blockIdx.x * 4 + threadIdx.x / wave;
     int lane = threadIdx.x % wave;
-    const float *g = (const float *)matrix_row(gain, 0, row);
-    const float *f = (const float *)matrix_row(forget, 0, row);
+    const float *g = (const float *)matrix_row(gain, 0, row, 0);
+    const float *f = (const float *)matrix_row(forget, 0, row, 0);
     float prediction = wave_sum(g[lane] * latent[lane] + g[lane + wave] * latent[lane + wave]);
     float retention = wave_sum(f[lane] * latent[lane] + f[lane + wave] * latent[lane + wave]);
     if (!lane) out[row] = (1.f - tanhf(retention)) * out[row] + tanhf(prediction) * message[row];

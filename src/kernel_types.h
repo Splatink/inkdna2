@@ -14,7 +14,9 @@ typedef struct {
     int cols, rows;
     unsigned type, stride;
     const float *scales;
-    const uint8_t *const *expert_data;
+    const uint8_t *mapped_weights, *host_weights, *staged;
+    int hot_experts;
+    bool staged_by_slot;
 } Matrix;
 
 typedef struct {
