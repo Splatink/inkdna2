@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.21)
+project(InkDNA2 LANGUAGES C)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(INK_ROCBLAS "Enable FP32 rocBLAS prefill" OFF)
+find_program(INK_HIPCC NAMES hipcc HINTS ENV ROCM_PATH PATH_SUFFIXES bin REQUIRED)
+find_path(INK_HIP_INCLUDE_DIR hip/hip_runtime_api.h HINTS ENV ROCM_PATH PATH_SUFFIXES include REQUIRED)
+find_library(INK_HIP_RUNTIME amdhip64 HINTS ENV ROCM_PATH PATH_SUFFIXES lib lib64 REQUIRED)
+find_path(INK_PCRE2_INCLUDE_DIR pcre2.h REQUIRED)
+find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
+
+add_executable(inkdna2
+    src/common.c
+    src/engine.c
+    src/gguf.c
+    src/main.c
+    src/tokenizer.c
+)
+set_target_properties(inkdna2 PROPERTIES
+    C_STANDARD 23
+    C_STANDARD_REQUIRED YES
+    C_EXTENSIONS NO
+)
+target_compile_definitions(inkdna2 PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
+target_compile_options(inkdna2 PRIVATE -Wall -Wextra)
+target_include_directories(inkdna2 PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}")
+target_link_libraries(inkdna2 PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" m)
+
+set(ink_hip_definitions)
+if(INK_ROCBLAS)
+    find_path(INK_ROCBLAS_INCLUDE_DIR rocblas/rocblas.h HINTS ENV ROCM_PATH PATH_SUFFIXES include REQUIRED)
+    find_library(INK_ROCBLAS_LIBRARY rocblas HINTS ENV ROCM_PATH PATH_SUFFIXES lib lib64 REQUIRED)
+    target_compile_definitions(inkdna2 PRIVATE INK_ROCBLAS)
+    target_include_directories(inkdna2 PRIVATE "${INK_ROCBLAS_INCLUDE_DIR}")
+    target_link_libraries(inkdna2 PRIVATE "${INK_ROCBLAS_LIBRARY}")
+    list(APPEND ink_hip_definitions -DINK_ROCBLAS)
+endif()
+
+# The C host loads a standalone HIP code object at runtime.
+set(ink_code_object "${CMAKE_CURRENT_BINARY_DIR}/kernels.co")
+add_custom_command(
+    OUTPUT "${ink_code_object}"
+    COMMAND "${INK_HIPCC}" --genco --offload-arch=gfx1030 -mno-wavefrontsize64
+            "$<IF:$<CONFIG:Debug>,-O0,-O3>" "$<$<CONFIG:Debug>:-g>"
+            ${ink_hip_definitions} "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels.hip" -o "${ink_code_object}"
+    DEPENDS "${INK_HIPCC}" src/kernels.hip src/kernel_types.h src/quant_device.h src/codebooks.inc
+    COMMENT "Compiling wave32 HIP kernels for gfx1030"
+    COMMAND_EXPAND_LISTS
+    VERBATIM
+)
+add_custom_target(inkdna2-kernels DEPENDS "${ink_code_object}")
+add_dependencies(inkdna2 inkdna2-kernels)

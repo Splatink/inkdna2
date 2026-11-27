@@ -1,6 +1,6 @@
 # InkDNA2
 
-Build with `./build.sh`. Run `./run.sh --help` for the standalone CLI.
+Build with CMake and Ninja via `./build.sh`. `./run.sh` starts an existing build and the CLI discovers models under the current user’s `~/.models`.
 The target is the installed Inkling-2-Mini-UD-Q2_K_XL GGUF and Radeon RX 6750 XT (Navi 22, gfx1030 target).
 
 Implement the engine and command-line interface in C23. Build GPU kernels with HIP's AMD compiler, using C-style code and limiting compiler-specific syntax to GPU declarations, intrinsics, launches, and the C ABI boundary.

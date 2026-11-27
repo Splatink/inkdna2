@@ -6,7 +6,7 @@ An independent C23 inference engine for Inkling-2-Mini-UD-Q2_K_XL on the AMD Rad
 
 ## Run
 
-Install a C23 compiler with the C23 standard headers, the HIP compiler and AMD runtime, and libpcre2 development headers. The tested host compiler is GCC 15.3. Build and start generation:
+Install CMake 3.21 or newer, Ninja, a C23 compiler with the C23 standard headers, the HIP compiler and AMD runtime, and libpcre2 development headers. The tested host compiler is GCC 15.3. Build and start generation:
 
 ```sh
 ./build.sh
@@ -15,6 +15,15 @@ Install a C23 compiler with the C23 standard headers, the HIP compiler and AMD r
 ./run.sh 64k-long --file large-prompt.txt -n 128
 ```
 
+`build.sh` configures and builds with CMake and Ninja. `run.sh` starts the existing build. You can also invoke them directly:
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+```
+
+Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional rocBLAS build. CMake writes `inkdna2` and `kernels.co` to the build directory.
+
 | Preset | Total context | Maximum prefill microbatch |
 | --- | ---: | ---: |
 | `64k` (default) | 65,536 | 1,024 |
@@ -22,7 +31,7 @@ Install a C23 compiler with the C23 standard headers, the HIP compiler and AMD r
 | `64k-long` | 65,536 | 1,024 (adaptive KV for decode) |
 | `64k-fast` | 65,536 | 4,096 (adaptive KV and optional rocBLAS) |
 
-The model defaults to `~/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf`. Use `--model PATH` or set `INK_MODEL` to change it. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
+The CLI searches the current user’s `~/.models` for a GGUF. It prefers `Inkling-2-Mini-UD-Q2_K_XL.gguf`, then a single matching Inkling 2 Mini Q2_K_XL filename, then the sole GGUF in the directory. Use `--model PATH` or set `INK_MODEL` to override discovery or resolve an ambiguous match. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. All placements retain the original packed weights and FP32 KV values.
 
