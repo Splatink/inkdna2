@@ -554,3 +554,18 @@ FP16 launch before and 0.46 ms with grouped heads. Q4_0 measured
 1.05 ms before and 0.44 ms with grouped heads. These are kernel-only
 measurements while the original 64K benchmark was live. Whole-model
 decode throughput remains to be measured independently.
+
+## Embedded MTP weight placement
+
+The draft block uses Q4_0 projections in the ordinary basis, including
+the projection that combines the next token embedding with the trunk
+hidden state. Its normalization tensors are FP32. The independent
+loader validates the draft geometry and verifies that these tensors
+are absent from the checkpoint's Hadamard transform lists. It uploads
+the draft weights in one 238,983,168-byte allocation.
+
+Use the packed weight probe above with the additional argument
+`--mtp`. It confirmed HIP device residency and byte-exact readback of
+one row from each of the 15 draft tensors. The probe took 0.14 s wall
+time while the original 64K benchmark was running. Draft execution
+and acceptance in InkDNA2 remain pending.

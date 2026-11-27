@@ -72,6 +72,45 @@ static void read_rotations(Layout *layout, const char *key, unsigned rotation, s
     }
 }
 
+enum { rotation_forward = 1, rotation_inverse = 2, ptq = 143, q4_weight = 2 };
+
+static void init_layout(Layout *layout, const Gguf *g) {
+    layout->model = g;
+    layout->rotation = allocate(g->tensor_count, 1);
+    read_rotations(layout, "prism.hadamard.weight_names", rotation_forward,
+                   1 + bonsai_layers * 6 + bonsai_layers / bonsai_full_interval);
+    read_rotations(layout, "prism.hadamard.inverse_weight_names", rotation_inverse, 1);
+}
+
+static void *upload_layout(Layout *layout) {
+    uint8_t *base;
+    HIP(hipMalloc((void **)&base, layout->bytes));
+    for (size_t i = 0; i < layout->count; ++i) {
+        Binding *b = &layout->bindings[i];
+        HIP(hipMemcpy(base + b->offset, b->tensor->data, b->tensor->bytes, hipMemcpyHostToDevice));
+        b->matrix->data = base + b->offset;
+    }
+    free(layout->rotation);
+    return base;
+}
+
+static void bind_feed_forward(Layout *layout, BonsaiLayer *layer, int index, int type, unsigned rotation) {
+    bind(layout, &layer->norm, index, "attn_norm.weight", 0, bonsai_width, 0, 0);
+    bind(layout, &layer->post_norm, index, "post_attention_norm.weight", 0, bonsai_width, 0, 0);
+    bind(layout, &layer->gate, index, "ffn_gate.weight", type, bonsai_width, bonsai_ffn, rotation);
+    bind(layout, &layer->up, index, "ffn_up.weight", type, bonsai_width, bonsai_ffn, rotation);
+    bind(layout, &layer->down, index, "ffn_down.weight", type, bonsai_ffn, bonsai_width, rotation);
+}
+
+static void bind_full_attention(Layout *layout, BonsaiLayer *layer, int index, int type, unsigned rotation) {
+    bind(layout, &layer->full.q, index, "attn_q.weight", type, bonsai_width, 2 * bonsai_heads * bonsai_head, rotation);
+    bind(layout, &layer->full.k, index, "attn_k.weight", type, bonsai_width, bonsai_kv_heads * bonsai_head, rotation);
+    bind(layout, &layer->full.v, index, "attn_v.weight", type, bonsai_width, bonsai_kv_heads * bonsai_head, rotation);
+    bind(layout, &layer->full.out, index, "attn_output.weight", type, bonsai_heads * bonsai_head, bonsai_width, rotation);
+    bind(layout, &layer->full.q_norm, index, "attn_q_norm.weight", 0, bonsai_head, 0, 0);
+    bind(layout, &layer->full.k_norm, index, "attn_k_norm.weight", 0, bonsai_head, 0, 0);
+}
+
 static void validate(const Gguf *g) {
     if (!text_equal(gguf_text(g, "general.architecture"), "qwen35"))
         fail("Expected a qwen35 Bonsai checkpoint");
@@ -108,34 +147,22 @@ BonsaiWeights *bonsai_weights_open(const Gguf *g) {
     if (!isfinite(w->epsilon) || w->epsilon <= 0 || !isfinite(w->rope_base) || w->rope_base <= 0)
         fail("Invalid Bonsai RMS epsilon or RoPE base");
 
-    enum { forward = 1, inverse = 2, ptq = 143 };
-    Layout layout = {.model = g, .rotation = allocate(g->tensor_count, 1)};
-    read_rotations(&layout, "prism.hadamard.weight_names",
-                   forward, 1 + bonsai_layers * 6 + bonsai_layers / bonsai_full_interval);
-    read_rotations(&layout, "prism.hadamard.inverse_weight_names", inverse, 1);
-    bind(&layout, &w->embedding, -1, "token_embd.weight", ptq, bonsai_width, bonsai_vocab, inverse);
-    bind(&layout, &w->output, -1, "output.weight", ptq, bonsai_width, bonsai_vocab, forward);
+    Layout layout = {};
+    init_layout(&layout, g);
+    bind(&layout, &w->embedding, -1, "token_embd.weight", ptq, bonsai_width, bonsai_vocab, rotation_inverse);
+    bind(&layout, &w->output, -1, "output.weight", ptq, bonsai_width, bonsai_vocab, rotation_forward);
     bind(&layout, &w->norm, -1, "output_norm.weight", 0, bonsai_width, 0, 0);
     for (int i = 0; i < bonsai_layers; ++i) {
         BonsaiLayer *layer = &w->layers[i];
 #define BIND(member, name, type, cols, rows, rotation) \
         bind(&layout, &layer->member, i, name, type, cols, rows, rotation)
-        BIND(norm, "attn_norm.weight", 0, bonsai_width, 0, 0);
-        BIND(post_norm, "post_attention_norm.weight", 0, bonsai_width, 0, 0);
-        BIND(gate, "ffn_gate.weight", ptq, bonsai_width, bonsai_ffn, forward);
-        BIND(up, "ffn_up.weight", ptq, bonsai_width, bonsai_ffn, forward);
-        BIND(down, "ffn_down.weight", ptq, bonsai_ffn, bonsai_width, forward);
+        bind_feed_forward(&layout, layer, i, ptq, rotation_forward);
         if ((i + 1) % bonsai_full_interval == 0) {
-            BIND(full.q, "attn_q.weight", ptq, bonsai_width, 2 * bonsai_heads * bonsai_head, forward);
-            BIND(full.k, "attn_k.weight", ptq, bonsai_width, bonsai_kv_heads * bonsai_head, forward);
-            BIND(full.v, "attn_v.weight", ptq, bonsai_width, bonsai_kv_heads * bonsai_head, forward);
-            BIND(full.out, "attn_output.weight", ptq, bonsai_heads * bonsai_head, bonsai_width, forward);
-            BIND(full.q_norm, "attn_q_norm.weight", 0, bonsai_head, 0, 0);
-            BIND(full.k_norm, "attn_k_norm.weight", 0, bonsai_head, 0, 0);
+            bind_full_attention(&layout, layer, i, ptq, rotation_forward);
         } else {
-            BIND(delta.qkv, "attn_qkv.weight", ptq, bonsai_width, bonsai_qkv, forward);
-            BIND(delta.z, "attn_gate.weight", ptq, bonsai_width, bonsai_value, forward);
-            BIND(delta.out, "ssm_out.weight", ptq, bonsai_value, bonsai_width, forward);
+            BIND(delta.qkv, "attn_qkv.weight", ptq, bonsai_width, bonsai_qkv, rotation_forward);
+            BIND(delta.z, "attn_gate.weight", ptq, bonsai_width, bonsai_value, rotation_forward);
+            BIND(delta.out, "ssm_out.weight", ptq, bonsai_value, bonsai_width, rotation_forward);
             BIND(delta.alpha, "ssm_alpha.weight", 0, bonsai_width, bonsai_value_heads, 0);
             BIND(delta.beta, "ssm_beta.weight", 0, bonsai_width, bonsai_value_heads, 0);
             BIND(delta.a, "ssm_a", 0, bonsai_value_heads, 0, 0);
@@ -145,7 +172,6 @@ BonsaiWeights *bonsai_weights_open(const Gguf *g) {
         }
 #undef BIND
     }
-    free(layout.rotation);
 
     GgufArray widths = gguf_array(g, "prism.hadamard.sign_widths", 5);
     GgufArray values = gguf_array(g, "prism.hadamard.sign_values", 5);
@@ -168,13 +194,8 @@ BonsaiWeights *bonsai_weights_open(const Gguf *g) {
 
     size_t sign_offset = reserve(&layout, sizeof signs);
     w->bytes = layout.bytes;
-    HIP(hipMalloc(&w->storage, w->bytes));
+    w->storage = upload_layout(&layout);
     uint8_t *base = w->storage;
-    for (size_t i = 0; i < layout.count; ++i) {
-        Binding *b = &layout.bindings[i];
-        HIP(hipMemcpy(base + b->offset, b->tensor->data, b->tensor->bytes, hipMemcpyHostToDevice));
-        b->matrix->data = base + b->offset;
-    }
     float *device_signs = (float *)(base + sign_offset);
     HIP(hipMemcpy(device_signs, signs, sizeof signs, hipMemcpyHostToDevice));
     for (size_t i = 0; i < 3; ++i) *targets[i] = device_signs + starts[i];
@@ -182,6 +203,29 @@ BonsaiWeights *bonsai_weights_open(const Gguf *g) {
 }
 
 void bonsai_weights_close(BonsaiWeights *w) {
+    HIP(hipFree(w->storage));
+    free(w);
+}
+
+BonsaiMtpWeights *bonsai_mtp_weights_open(const Gguf *g) {
+    validate(g);
+    BonsaiMtpWeights *w = allocate(1, sizeof *w);
+    Layout layout = {};
+    init_layout(&layout, g);
+    const int index = bonsai_layers;
+    // The draft head uses Q4_0 matrices in the ordinary basis.
+    bind_feed_forward(&layout, &w->layer, index, q4_weight, 0);
+    bind_full_attention(&layout, &w->layer, index, q4_weight, 0);
+    bind(&layout, &w->combine, index, "nextn.eh_proj.weight", q4_weight, 2 * bonsai_width, bonsai_width, 0);
+    bind(&layout, &w->embedding_norm, index, "nextn.enorm.weight", 0, bonsai_width, 0, 0);
+    bind(&layout, &w->hidden_norm, index, "nextn.hnorm.weight", 0, bonsai_width, 0, 0);
+    bind(&layout, &w->output_norm, index, "nextn.shared_head_norm.weight", 0, bonsai_width, 0, 0);
+    w->bytes = layout.bytes;
+    w->storage = upload_layout(&layout);
+    return w;
+}
+
+void bonsai_mtp_weights_close(BonsaiMtpWeights *w) {
     HIP(hipFree(w->storage));
     free(w);
 }

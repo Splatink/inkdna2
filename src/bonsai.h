@@ -23,6 +23,16 @@ typedef struct {
 
 BonsaiWeights *bonsai_weights_open(const Gguf *model);
 void bonsai_weights_close(BonsaiWeights *weights);
+typedef struct {
+    void *storage;
+    size_t bytes;
+    BonsaiLayer layer;
+    Matrix combine, embedding_norm, hidden_norm, output_norm;
+} BonsaiMtpWeights;
+
+BonsaiMtpWeights *bonsai_mtp_weights_open(const Gguf *model);
+void bonsai_mtp_weights_close(BonsaiMtpWeights *weights);
+
 typedef struct Bonsai Bonsai;
 Bonsai *bonsai_open(const Gguf *model, const char *kernels, int context, int batch, bool q4, bool blas);
 void bonsai_submit(Bonsai *engine, const int *tokens, int count, float *logits);
