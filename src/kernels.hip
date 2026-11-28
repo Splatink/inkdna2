@@ -578,9 +578,9 @@ extern "C" __global__ void expert_output_single(float *cur, const float *residua
     roll_history(history, width, c, combined);
 }
 
-extern "C" __global__ void relative_scores(float *out, const float *r, const float *table) {
+extern "C" __global__ void relative_scores(float *out, const float *r, const float *table, int first_head) {
     int distance = blockIdx.x * blockDim.x + threadIdx.x;
-    int head = blockIdx.y + blockIdx.z * heads;
+    int head = first_head + blockIdx.y + blockIdx.z * heads;
     float score = 0;
     if (distance < extent) {
         for (int i = 0; i < relative; ++i)
@@ -979,16 +979,16 @@ extern "C" __global__ void weight_rows(float *scores, float *denom, const float 
     }
 }
 
-extern "C" __global__ void reorder_q(float *packed, const float *q, int queries) {
+extern "C" __global__ void reorder_q(float *packed, const float *q, int queries, int first_head) {
     enum { group = heads / kv_heads };
-    int head = blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
+    int head = first_head + blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
     int row = head / group * queries * group + token * group + head % group;
     packed[row * head_dim + feature] = q[(token * heads + head) * head_dim + feature];
 }
 
-extern "C" __global__ void reorder_output(float *out, const float *packed, const float *denom, int queries) {
+extern "C" __global__ void reorder_output(float *out, const float *packed, const float *denom, int queries, int first_head) {
     enum { group = heads / kv_heads };
-    int head = blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
+    int head = first_head + blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
     int row = head / group * queries * group + token * group + head % group;
     out[(token * heads + head) * head_dim + feature] = packed[row * head_dim + feature] / denom[row];
 }

@@ -268,3 +268,22 @@ tokens on the 23-token multilingual prompt with batch one.
 For that prompt the maximum absolute logit delta was 0.00152,
 and the RMSE was 0.00025.
 [16K tiled decode log](results/rdna2-daslab-q8-tiled-decode-16k.txt)
+
+### Reuse expanded Q8_0 heads in prefill
+
+`INK_Q8_EXPAND_ONCE=1` expands a group of global KV heads into the
+existing weight-unpack buffer and processes all query slices before
+reusing that buffer. The direct allocation of an extra 512 MiB
+expansion buffer failed on this workload, so the grouped version
+shares the existing workspace. Cache placement and cache precision
+stay the same as in the 16K `LICENSE` command above.
+
+One grouped run averaged 392.24 t/s at 16,384 prompt tokens, with a
+367.41 t/s final window. Two sliced runs averaged 389.94 and
+389.88 t/s, with final windows of 364.46 and 364.69 t/s. The first
+greedy ID was 155226 in all three runs. Across 200,058 prompt
+logits, the grouped run differed from the first sliced run by
+0.696 RMSE. Two sliced runs differed by 2.119 RMSE on the
+same input. These observations give a repeatability baseline for
+the long-context numerical comparison.
+[16K grouped prefill log](results/rdna2-daslab-q8-grouped-prefill-16k.txt)

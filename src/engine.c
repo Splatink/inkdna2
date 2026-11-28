@@ -59,6 +59,7 @@ struct Engine {
 #ifdef INK_ROCBLAS
     rocblas_handle blas;
     hipFunction_t unpack[43];
+    bool expand_q8_once;
     float *dequant, *blas_query, *blas_result, *blas_denominator;
     hipFunction_t blas_pack, blas_weight, blas_unpack, blas_gather, blas_scatter;
     float *blas_inputs, *blas_outputs;
@@ -780,20 +781,23 @@ static void control(Engine *e, float *out, const float *x, const float *message,
 
 #ifdef INK_ROCBLAS
 static void blas_attention(Engine *e, Cache cache, const float *q, const float *sink,
-                           float *out, int start, int count, int window) {
+                           float *out, int start, int count, int window, int first_head, int head_count) {
     int oldest = window && start >= window ? start - window + 1 : 0;
     int keys = start + count - oldest;
     int slots = count * (heads / kv_heads);
     const float scale = 0.08838834764831845f, zero = 0.f, one = 1.f;
-    void *pack[] = {&e->blas_query, &q, &count};
-    launch(e, e->blas_pack, "pack queries", heads, count, 1, head_dim, 1, pack);
+    int first_query_head = first_head * (heads / kv_heads);
+    int query_heads = head_count * (heads / kv_heads);
+    void *pack[] = {&e->blas_query, &q, &count, &first_query_head};
+    launch(e, e->blas_pack, "pack queries", query_heads, count, 1, head_dim, 1, pack);
     // Partition heads to keep the score matrix within the native score workspace.
     size_t workspace = (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
     int head_batch = min_i(kv_heads, workspace / ((size_t)keys * slots));
     size_t expanded_values = (size_t)keys * 2 * head_dim;
     if (cache.q8) head_batch = min_i(head_batch, e->blas_unpack_values / expanded_values);
-    for (int first = 0; first < kv_heads; first += head_batch) {
-        int group = min_i(head_batch, kv_heads - first);
+    int last_head = first_head + head_count;
+    for (int first = first_head; first < last_head; first += head_batch) {
+        int group = min_i(head_batch, last_head - first);
         float *query = e->blas_query + first * slots * head_dim;
         float *result = e->blas_result + first * slots * head_dim;
         float *denominator = e->blas_denominator + first * slots;
@@ -814,9 +818,9 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
             sizes[1] = keys - sizes[0];
             pitches[0] = cache.resident;
             pitches[1] = window ? cache.resident : cache.tail_capacity;
-            blocks[0] = (const float *)cache.device + ((size_t)first * pitches[0] + row) * 2 * head_dim;
+            blocks[0] = (const float *)cache.device + ((size_t)(first - first_head) * pitches[0] + row) * 2 * head_dim;
             const float *tail = window ? cache.device : cache.tail;
-            if (sizes[1]) blocks[1] = tail + (size_t)first * pitches[1] * 2 * head_dim;
+            if (sizes[1]) blocks[1] = tail + (size_t)(first - first_head) * pitches[1] * 2 * head_dim;
         }
         for (int i = 0, offset = 0; i < 2; ++i) {
             int size = sizes[i];
@@ -840,8 +844,30 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
             offset += size;
         }
     }
-    void *unpack[] = {&out, &e->blas_result, &e->blas_denominator, &count};
-    launch(e, e->blas_unpack, "unpack attention", heads, count, 1, head_dim, 1, unpack);
+    void *unpack[] = {&out, &e->blas_result, &e->blas_denominator, &count, &first_query_head};
+    launch(e, e->blas_unpack, "unpack attention", query_heads, count, 1, head_dim, 1, unpack);
+}
+
+static void blas_q8_prefill(Engine *e, const Layer *layer, Cache cache, const float *query,
+                            const float *relative_query, const float *sink, float *out, int key_count,
+                            int head_batch) {
+    for (int first = 0; first < kv_heads; first += head_batch) {
+        int group = min_i(head_batch, kv_heads - first);
+        int first_query_head = first * (heads / kv_heads);
+        LAUNCH(expand_q8_kv, GRID(key_count, 4), group, 1, 128, 1,
+               &e->dequant, &cache, &key_count, &first);
+        Cache expanded = {e->dequant, nullptr, key_count, key_count, 0, false};
+        for (int offset = 0; offset < e->n; offset += blas_attention_batch) {
+            int count = min_i(blas_attention_batch, e->n - offset);
+            const float *r = relative_query + offset * heads * relative;
+            const float *q = query + offset * heads * head_dim;
+            const float *s = sink + offset * heads;
+            float *result = out + offset * heads * head_dim;
+            LAUNCH(relative_scores, extent / 128, group * (heads / kv_heads), count, 128, 1,
+                   &e->bias, &r, (void *)&layer->rel_bias, &first_query_head);
+            blas_attention(e, expanded, q, s, result, e->next_pos + offset, count, 0, first, group);
+        }
+    }
 }
 #endif
 
@@ -891,7 +917,18 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     int window = l->sliding ? extent : 0;
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
-    for (int offset = 0, count; offset < e->n; offset += count) {
+    int offset = 0;
+#ifdef INK_ROCBLAS
+    int keys_in_batch = e->next_pos + e->n;
+    int expanded_heads = 0;
+    if (e->blas && e->expand_q8_once && attention_cache.q8 && e->n >= 64)
+        expanded_heads = min_i(kv_heads, e->blas_unpack_values / ((size_t)keys_in_batch * 2 * head_dim));
+    if (expanded_heads) {
+        blas_q8_prefill(e, l, attention_cache, q, r, sink, result, keys_in_batch, expanded_heads);
+        offset = e->n;
+    }
+#endif
+    for (int count; offset < e->n; offset += count) {
         count = min_i(attention_batch, e->n - offset);
 #ifdef INK_ROCBLAS
         int wide = min_i(blas_attention_batch, e->n - offset);
@@ -919,10 +956,10 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         bool tiled_decode = e->tile_q8_decode && attention_cache.q8 && e->n == 1;
         if (!tiled_decode)
             LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
-                   &e->bias, &rel_slice, (void *)&l->rel_bias);
+                   &e->bias, &rel_slice, (void *)&l->rel_bias, ARG(int, 0));
 #ifdef INK_ROCBLAS
         if (use_blas) {
-            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window);
+            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window, 0, kv_heads);
             continue;
         }
 #endif
@@ -1066,6 +1103,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
         e->blas_unpack_values = unpack_values;
+        e->expand_q8_once = getenv("INK_Q8_EXPAND_ONCE") != nullptr;
         e->dequant = GPU(float, unpack_values + 2 * values + blas_attention_batch * heads + 2 * expert_values);
         e->blas_query = e->dequant + unpack_values;
         e->blas_result = e->blas_query + values;

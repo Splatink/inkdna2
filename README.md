@@ -45,6 +45,11 @@ the eight global visits use 1.0625 GiB of packed KV, compared to
 global attention expands bounded groups of KV heads into shared
 workspace for the score and value GEMMs.
 
+Set `INK_Q8_EXPAND_ONCE=1` to reuse each expanded global head group
+across the query slices in a prefill batch. Set `INK_Q8_DECODE_TILE=1`
+to use the four-key wave32 global decode kernel with fused relative
+scores. Both options require `--q8-kv`.
+
 ## Optional FP32 BLAS prefill
 
 With rocBLAS development files and the applicable RDNA2 kernel library installed:
