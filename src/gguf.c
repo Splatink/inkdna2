@@ -13,8 +13,6 @@ typedef struct { unsigned entries, bytes; } Layout;
 
 static const Layout layouts[] = {
     [0] = {1,4},      // F32
-    [1] = {1,2},      // F16
-    [2] = {32,18},    // Q4_0
     [8] = {32,34},    // Q8_0
     [12] = {256,144}, // Q4_K
     [13] = {256,176}, // Q5_K
@@ -29,7 +27,6 @@ static const Layout layouts[] = {
     [39] = {32,17},   // MXFP4
     [40] = {64,36},   // NVFP4
     [42] = {64,18},   // Q2_0
-    [143] = {128,28}, // Prism PTQ1_0
 };
 
 static const uint8_t *take(const Gguf *g, size_t *cursor, size_t bytes) {
@@ -220,11 +217,4 @@ uint32_t gguf_array_u32(GgufArray *a) {
 bool gguf_array_bool(GgufArray *a) {
     take_element(a, 7);
     return *take(a->model, &a->cursor, 1) != 0;
-}
-
-float gguf_array_f32(GgufArray *a) {
-    take_element(a, 6);
-    float value;
-    memcpy(&value, take(a->model, &a->cursor, sizeof value), sizeof value);
-    return value;
 }
