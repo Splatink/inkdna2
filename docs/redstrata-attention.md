@@ -1,0 +1,52 @@
+# RedStrata attention reference
+
+The Tideglass campaign pins the standalone Release executable by SHA-256
+(`8da30e06ab0196d1ed5f952e69a90155afbe6efc4a93b85cea0f8405384f423e`)
+and names `35c899cb` as the production build. This source trace uses
+`35c899cb722093fd526797decd03956b8e11d6d9`. The benchmark executable has
+not been reproduced byte for byte.
+[Campaign inputs](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/bench/results/2026-11-27-tideglass-unbound-v3/inputs.json)
+· [Campaign report](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/docs/goals/2026-11-27-tideglass-unbound-v3.md)
+
+- With the campaign's Q8_0 cache and decode flag, the single-token
+  layer head writes Q8 K and V during convolution and head
+  normalization. Separate cache planes hold codes and FP16 scales.
+  Short calls write the sliding ring directly. For a wide append that
+  would overwrite needed history, a shared scratch cache receives
+  the surviving history and the new rows. After attention, only the
+  new rows still needed by the ring are copied back.
+  [Layer head and cache dispatch](https://github.com/0FL01/RedStrata/blob/35c899cb722093fd526797decd03956b8e11d6d9/src/poly/inkling2.cu)
+- The single-token Q8 reader assigns one wave to each of eight KV
+  heads. Within a wave, four groups of eight lanes each process a
+  different key. Each lane reads 16 dimensions and uses them across
+  the three associated query heads. Relative scores and online
+  softmax accumulation stay in the kernel. A second kernel merges
+  chunk partials with the sink and gate and can emit Q8_1 activations
+  for the output projection. Scratch is reused across visits and
+  bounded by 4,096 group/chunk/row combinations. The benchmark sets
+  the decode chunk target to 160. Wide prompt batches dispatch to
+  flash attention.
+  [Decode and merge kernels](https://github.com/0FL01/RedStrata/blob/35c899cb722093fd526797decd03956b8e11d6d9/src/poly/inkling_attend.cu)
+
+InkDNA2 stores FP32 K and V in head-major order, interleaved by position
+within each head. Its sliding ring keeps extra rows for the active query
+slice. Native attention already reuses KV loads across grouped queries
+and merges online softmax partials. The rocBLAS path splits the score
+and value products and uses shared scratch. InkDNA2 emits FP32
+activations and launches separate output gating. The original InkDNA
+64K reference also uses Q8_0 KV, which gives a second precision control
+on the installed UD-Q2_K_XL model.
+
+For 65,536 positions and eight global visits, 32-element Q8_0 blocks
+reduce raw KV capacity from 4 GiB to 1.0625 GiB. This is a capacity
+calculation. The first independent engine experiment should isolate
+Q8_0 storage, verify logit and token changes against FP32, and measure
+whether the reduction prevents mapped-host reads. Reader tiling and
+the fused output can then be measured independently.
+
+The recorded RedStrata 64K replay requires an archived prompt ID file
+and uses a continuation from an ordinary C++ prompt. Its reported
+decode rate counts N−1 timed steps for N emitted IDs. InkDNA2's
+existing local benchmark counts N completed steps. The campaign
+publishes its input hashes and preparation procedure.
+[Replay procedure](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/bench/results/2026-11-27-tideglass-unbound-v3/README.md)
