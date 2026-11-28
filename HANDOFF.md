@@ -101,7 +101,7 @@ for BF16, IQ4_NL and IQ3_S was zero across 294,912, 147,456 and 294,912
 values respectively. A subsequent RX 6750 XT run passed both GPU quant
 checks. Original InkDNA and InkDNA2 agreed on eight greedy IDs for
 the multilingual prompt with the same DASLab file and FP32 KV. The
-2K DASLab result and first-step logit differences are in
+2K and 16K DASLab baselines and first-step logit differences are in
 [the benchmark record](docs/benchmarks.md#daslab-iq3_s-on-the-fp32-path).
 
 On the target GPU, run both quant checks and then compare logits and

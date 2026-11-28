@@ -104,7 +104,7 @@ All 15 on-disk tensor formats produced zero absolute error against the original 
 
 ## DASLab IQ3_S on the FP32 path
 
-The initial DASLab run used the Radeon RX 6750 XT and HIP 7.15, with
+The initial DASLab runs used the Radeon RX 6750 XT and HIP 7.15, with
 `INK_ROCBLAS=1`. The GGUF SHA-256 was
 `8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb`.
 The prompt used raw token IDs from the tracked `LICENSE`. Starting
@@ -115,11 +115,17 @@ different weights, and Q8_0 KV.
 | Prompt / decode | Batch | KV | Mean prefill | Mean decode | 32-step decode windows |
 | --- | ---: | --- | ---: | ---: | ---: |
 | 2,048 / 128 | 2,048 | FP32 | 397.34 t/s | 27.32 t/s | 26.94–27.48 t/s |
+| 16,384 / 128 | 2,048 | FP32 | 137.78 t/s | 22.44 t/s | 21.69–23.36 t/s |
 
 The full-attention cache reserved 2,240 device and 63,296 mapped-host
 positions per visit. The 2K prompt and its continuation stayed inside
 the device portion. All 10,001 MiB of uploaded weights fit on device.
-This is one trial. [2K run log](results/rdna2-daslab-fp32-2k.txt)
+The 16K run started with the same placement. Its 2,048-token prefill
+windows fell from 412.94 to 77.81 t/s as the host-mapped portion filled.
+Before decode it moved the full KV allocation to the GPU in 2.709 s
+and repacked weights to 7,114 MiB device and 2,886 MiB mapped host.
+The decode mean excludes that setup. Each length has one trial.
+[2K log](results/rdna2-daslab-fp32-2k.txt) · [16K log](results/rdna2-daslab-fp32-16k.txt)
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
@@ -127,6 +133,8 @@ INK_ROCBLAS=1 ./build.sh
   --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
   --prompt-tokens 2048 --batch 2048 --report-every 2048 --decode-report-every 32 -n 128
 ```
+
+Use `--prompt-tokens 16384` for the 16K replay.
 
 Both installed models passed GPU quant checks against original
 InkDNA's ggml, with zero sampled scalar or octet decoding error.
