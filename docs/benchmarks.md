@@ -307,3 +307,29 @@ VRAM before the first decode window. The combined run's migration
 took 1.132 s outside the decode timing. The benchmark checker
 reported failure for both sustained targets.
 [Combined 64K log](results/rdna2-daslab-q8-grouped-tiled-64k.txt)
+
+### FP16 expert GEMM experiment
+
+One paired 4,096 / 64-token `LICENSE` trial used fresh 65,536-token
+capacity, batch 2,048, the DASLab IQ3_S GGUF, global Q8_0 KV, sliding
+FP32 KV, and both global attention options. The candidate converted
+routed expert weights and activations to FP16 in the existing unpack
+and gather launches, then used rocBLAS FP32 accumulation and output.
+Gate/up activation, down output, and selection code retained their
+usual arithmetic apart from the GEMM inputs.
+
+| Expert GEMM inputs | Mean prefill | Prefill windows | Mean decode |
+| --- | ---: | ---: | ---: |
+| FP32 | 414.76 t/s | 411.48–418.10 t/s | 26.96 t/s |
+| FP16 | 367.17 t/s | 365.02–369.35 t/s | 26.97 t/s |
+
+Both kept 10,001 MiB of weights in VRAM. The FP32 run's prompt fit
+inside the device-resident global region. The FP16 run staged its
+packed global cache and migrated it in 1.057 s before decode.
+Both selected greedy ID 11. Their prompt logit RMSE was 0.2820
+and their largest absolute difference was 1.0903. Against original
+InkDNA on the same prompt IDs and GGUF with Q8_0 KV, 8,192 context
+and microbatch 256, the FP32 and FP16 paths each shared nine top-ten
+IDs and the same greedy ID. Their respective logit RMSE values
+against original InkDNA were 0.3791 and 0.3903. The candidate was
+removed after the throughput regression.
