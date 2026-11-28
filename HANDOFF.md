@@ -56,57 +56,58 @@ different weight files, token IDs, KV precision, CPU, GPU and decode
 method leave the engine-only speedup unmeasured.
 [RedStrata benchmark and protocol](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-27-tideglass-unbound-v3.md)
 
-## Investigate RedStrata
+## Implement the RedStrata performance techniques first
 
-1. Pin the RedStrata revision and reproduce its ordinary single-token
-   decode mode on the local RX 6750 XT, using the local gfx1030 build
-   target. Record the build flags, HIP version, GGUF hash, environment
-   options, expert-profile provenance, and runtime arguments. Use
-   Tideglass Unbound v3 to reproduce the published result. The installed
-   UD-Q2_K_XL is the InkDNA2 regression baseline. For a same-file
-   comparison, start by checking InkDNA2 support for RedStrata’s
-   documented UD-IQ4_XS, including expert spill.
-   [RedStrata build and settings](https://github.com/0FL01/RedStrata#run-inkling-2-mini)
-2. Use identical prompt IDs from empty KV, a matched batch size,
-   and an identical fixed continuation with aligned timing boundaries.
-   Start at 2K and 16K and extend to near 64K. Capture repeat unprofiled
-   runs, mean and final-window prefill, decode windows, VRAM, host
-   placement, and expert hit rates. Report every configuration
-   difference that remains, including cache precision. Use separate
-   profiled runs for attribution and leave other GPU workloads running.
-3. Trace dense Q8_0 global attention and exact compact sliding-window
-   KV first. Find where RedStrata quantizes and reads cache rows, how
-   it fuses relative attention, and where its workspace and KV
-   allocations live. Measure KV traffic, device residency and kernel
-   time. Compare those results against InkDNA2's split FP32 BLAS path
-   and original InkDNA's Q8_0 baseline.
+The priority is to identify and independently implement the techniques
+behind RedStrata's throughput. The target workload for the resulting
+InkDNA2 implementation is **DASLab IQ3_S**. Use the installed Unsloth
+UD-Q2_K_XL as the regression baseline while developing the fast path.
+
+1. Pin RedStrata's revision and trace the ordinary single-token HIP path
+   used in its published Tideglass Unbound v3 runs. Start with dense Q8_0
+   global KV, exact compact sliding-window KV, and fused relative
+   attention. Follow cache writes and reads, tile reuse, and workspace
+   allocations. Contrast these with InkDNA2's split FP32 BLAS path and
+   original InkDNA's Q8_0 baseline.
    [RedStrata KV deployment notes](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-25-adaptive-global-kv/production.md)
-4. Trace expert routing and batching next. Measure GPU/CPU overlap,
-   expert placement and hit rate, host transfers, launch count, and time
-   spent in quantized projections. Test documented speed options in
-   controlled groups and isolate the settings that account for the
-   largest changes. Use the ordinary, non-speculative path for the
-   baseline.
-5. Implement independently and verify each increment. Preserve expert
-   selections, convolution history, relative attention, and loop
-   messages. Compare logits and greedy tokens with original InkDNA on
-   fixed inputs, then run full-window benchmarks. Document commands,
-   prompt length, prior context, batch size, generation length, cache
-   precision, and results. Commit each verified milestone.
+2. Trace expert projections, routing, staging and admission, and CPU/GPU
+   overlap. Inspect the documented speed options and isolate their
+   effects with controlled runs where possible. Record VRAM residency,
+   expert hit rates, host transfers, kernel timings, and launches.
+   Tideglass v3 on RedStrata can reproduce the published benchmark and
+   help attribute the gains. Pin the GGUF hash, HIP version, build
+   flags, runtime arguments, and expert-profile provenance for those runs.
+   [RedStrata build and settings](https://github.com/0FL01/RedStrata#run-inkling-2-mini)
+3. Implement the measured improvements in InkDNA2 in C23 and wave32 HIP.
+   Preserve expert selections, convolution history, relative attention,
+   and loop messages. Check logits and greedy tokens against original
+   InkDNA on fixed inputs and verify cache-precision changes explicitly.
+   Use separate profiled runs for attribution and commit each verified
+   milestone.
 
-## Evaluate DASLab IQ3_S
+## Benchmark InkDNA2 on DASLab IQ3_S
 
-Start with `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (3.50 bpw), the
-largest DASLab variant. It has 10.50 GB of weights excluding the
-0.93 GB BF16 token embedding and the highest task average in the
-publisher's evaluation. Keep the embedding table in host memory and
-extend InkDNA2's row staging to accept BF16 alongside IQ4_XS. Verify the
-remaining tensor types and layout, then compare logits and greedy
-tokens against a compatible reference using the exact same GGUF.
+Use `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (3.50 bpw, 11.43 GB total).
+Keep its 0.93 GB BF16 embedding table in host memory and add BF16 row
+staging alongside IQ4_XS. Verify the remaining tensor types and layout,
+then compare IQ3_S logits and greedy tokens against a compatible
+reference loading the exact same file. This compatibility work enables
+the benchmark of the optimized engine.
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-Measure 64K KV residency, expert spill, and sustained prefill and decode
-alongside task results. Keep DASLab Q2_K_XL as the lower-VRAM comparison
-if IQ3_S cannot meet the throughput targets. Treat this as a quant
-evaluation alongside the RedStrata investigation. An engine speed
-comparison requires the exact same GGUF on both engines.
+Use fresh KV, the same prompt IDs and forced continuation as the
+published RedStrata runs where available, a matched batch size and KV
+precision, and aligned timing boundaries. Run repeated unprofiled
+trials at 2K, 16K and 64K. At 64K, aim to reach or exceed RedStrata's
+published **856.6 t/s mean prefill and 36.48 t/s decode** with ordinary
+autoregressive execution. Also enforce the project targets of 500 t/s
+prefill and 25 t/s decode in the measured windows as context fills.
+Report the benchmark as an absolute throughput comparison across
+different GGUFs. An engine-only comparison requires a shared file.
+
+If IQ3_S falls short, profile the slow windows, identify the largest
+remaining bottleneck, implement and verify the next improvement, and
+repeat the IQ3_S benchmark. Record commands, prompt length, prior
+context, batch size, generation length, cache precision, VRAM and host
+placement, and mean and window rates in the benchmark docs. Leave
+other GPU workloads running.
