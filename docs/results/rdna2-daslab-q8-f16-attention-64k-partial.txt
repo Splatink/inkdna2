@@ -1,0 +1,22 @@
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,2048) 2048 tokens 4.987 s 410.67 tokens/s
+prefill-window [2048,4096) 2048 tokens 4.955 s 413.30 tokens/s
+prefill-window [4096,6144) 2048 tokens 5.083 s 402.93 tokens/s
+prefill-window [6144,8192) 2048 tokens 5.276 s 388.16 tokens/s
+prefill-window [8192,10240) 2048 tokens 5.408 s 378.67 tokens/s
+prefill-window [10240,12288) 2048 tokens 5.583 s 366.85 tokens/s
+prefill-window [12288,14336) 2048 tokens 5.734 s 357.16 tokens/s
+prefill-window [14336,16384) 2048 tokens 5.870 s 348.87 tokens/s
+prefill-window [16384,18432) 2048 tokens 6.007 s 340.92 tokens/s
+prefill-window [18432,20480) 2048 tokens 6.183 s 331.25 tokens/s
+prefill-window [20480,22528) 2048 tokens 6.333 s 323.37 tokens/s
+prefill-window [22528,24576) 2048 tokens 6.472 s 316.42 tokens/s
+prefill-window [24576,26624) 2048 tokens 6.621 s 309.34 tokens/s
+prefill-window [26624,28672) 2048 tokens 6.789 s 301.68 tokens/s
+prefill-window [28672,30720) 2048 tokens 6.928 s 295.60 tokens/s
+prefill-window [30720,32768) 2048 tokens 7.089 s 288.90 tokens/s
+prefill-window [32768,34816) 2048 tokens 7.234 s 283.10 tokens/s

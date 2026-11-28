@@ -148,3 +148,27 @@ repeat the IQ3_S benchmark. Record commands, prompt length, prior
 context, batch size, generation length, cache precision, VRAM and host
 placement, and mean and window rates in the benchmark docs. Leave
 other GPU workloads running.
+
+## Session checkpoint
+
+The verified DASLab 64K configuration uses `INK_Q8_EXPAND_ONCE=1`,
+`INK_Q8_DECODE_TILE=1`, and `INK_Q8_DECODE_SPAN=384` with
+`--q8-kv --adaptive-kv --blas-prefill`. It reached 65,536 positions,
+averaged 240.68 prompt and 26.28 decode tokens/s, and passed the
+25-token/s decode window gate. The minimum prefill window was
+147.74 tokens/s. [Full run](docs/results/rdna2-daslab-q8-span384-64k.txt)
+
+The 64K half-input rocBLAS run was stopped at session wrap-up.
+Its [partial log](docs/results/rdna2-daslab-q8-f16-attention-64k-partial.txt)
+contains completed prefill windows only. The queued native half-flash
+64K run was canceled before it started. Reproduce either using the
+16K command in [the benchmark record](docs/benchmarks.md#packed-half-global-prefill-experiments)
+with `--prompt-tokens 65408`.
+
+The `experiment/packed-half-experts` branch saves the tighter loop
+scratch bound and opt-in `INK_EXPERT_PACKED_HALF=1` expert tile.
+It built with rocBLAS and completed a DASLab GPU smoke run at
+65,536 capacity with global Q8_0 KV, batch 512, a 512-token
+`LICENSE` prefix, and two generated steps. Prefill measured
+269.91 tokens/s. Larger-batch VRAM fit, comparative throughput, and
+reference parity for this prototype still need testing.
