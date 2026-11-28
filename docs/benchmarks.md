@@ -185,3 +185,16 @@ native batch 128, the final-logit RMSE was 0.4062 for FP32, 0.2308
 for Q8_0 batch one, and 0.4405 for Q8_0 rocBLAS. The two Q8_0
 native placements had bit-identical prompt logits. These checks
 cover fixed inputs and placements.
+
+For the 23-token multilingual prompt on the same DASLab GGUF, Q8_0
+global KV shared nine top-ten IDs with InkDNA2 FP32. The first-logit
+RMSE was 0.0887 and the maximum absolute delta was 0.3656. Original
+InkDNA at revision `9bd161a2a0dc7318613f258b376cd02adced8359` used
+Q8_0 for both global and sliding KV, with flash attention enabled and
+batch 32. It matched eight greedy IDs, shared nine top-ten IDs, and
+differed by 0.1916 RMSE and 1.0496 maximum absolute delta on the first
+logit vector. Both engines used 4,096 cache capacity and the same
+23 prompt IDs. The Q8_0 placement regression in
+`tests/verify-inference.sh` also checks bitwise logit equality and
+generated text between staged/adaptive and device placement on the
+installed UD-Q2_K_XL baseline.
