@@ -45,7 +45,7 @@ typedef struct {
 #define KERNELS(X) \
     X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
     X(add) X(gate_attention) X(route) X(combine) X(expert_output_single) X(save_kv) X(kv_single) X(expand_q8_kv) X(relative_scores) \
-    X(attention_parts) X(attention_decode_gqa) X(attention_prefill) X(attention_merge) X(attention_merge_long)
+    X(attention_parts) X(attention_decode_gqa) X(attention_decode_q8) X(attention_prefill) X(attention_merge) X(attention_merge_long)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
 #undef ENTRY
@@ -71,7 +71,7 @@ struct Engine {
     Profile *profile;
     hipGraphExec_t decode_graph;
     int graph_splits;
-    bool enable_graph, enable_gqa_decode;
+    bool enable_graph, enable_gqa_decode, tile_q8_decode;
     int *position_gpu, *position_host;
     float *logits_host;
     hipFunction_t kernels[kernel_count], mat[4][43];
@@ -916,15 +916,20 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         const float *query = q + offset * heads * head_dim;
         const float *sink_slice = sink + offset * heads;
         float *slice_result = result + offset * heads * head_dim;
-        LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
-               &e->bias, &rel_slice, (void *)&l->rel_bias);
+        bool tiled_decode = e->tile_q8_decode && attention_cache.q8 && e->n == 1;
+        if (!tiled_decode)
+            LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
+                   &e->bias, &rel_slice, (void *)&l->rel_bias);
 #ifdef INK_ROCBLAS
         if (use_blas) {
             blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window);
             continue;
         }
 #endif
-        if (count == 1) {
+        if (tiled_decode) {
+            LAUNCH(attention_decode_q8, kv_heads, 1, splits, wave, 1, &e->partials,
+                   &attention_cache, &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu);
+        } else if (count == 1) {
             if (!window && splits >= 64 && e->enable_gqa_decode) {
                 LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1,
                        &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
@@ -1093,6 +1098,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
     const char *graph = getenv("INK_GRAPH");
     e->enable_gqa_decode = !getenv("INK_NO_GQA_DECODE");
+    e->tile_q8_decode = q8_kv && getenv("INK_Q8_DECODE_TILE");
     e->enable_graph = !e->profile && (!graph || strcmp(graph, "0"));
     e->position_gpu = GPU(int, 1);
     HIP(hipHostMalloc((void **)&e->position_host, sizeof(int), hipHostMallocDefault));

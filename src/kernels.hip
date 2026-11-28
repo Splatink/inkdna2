@@ -687,6 +687,93 @@ extern "C" __global__ void attention_decode_gqa(float *partial, Cache cache, con
     }
 }
 
+// Four groups of eight lanes read different keys. Each group reuses its
+// key and value across all query heads sharing the KV head.
+extern "C" __global__ __launch_bounds__(32) void attention_decode_q8(float *partial, Cache cache,
+                                               const float *q, const float *r, const float *table,
+                                               const float *sinks, const int *position) {
+    enum { group = heads / kv_heads, lanes_per_key = 8, keys_per_wave = wave / lanes_per_key,
+           features = head_dim / lanes_per_key };
+    int lane = threadIdx.x, feature = lane % lanes_per_key, key_lane = lane / lanes_per_key;
+    int kv_head = blockIdx.x, split = blockIdx.z, pos = *position;
+    int first = split * span, last = min(pos + 1, first + span);
+    float query[group][features], numerators[group][features] = {{0}};
+    float high[group], total[group];
+    bool include_sink = split == 0 && key_lane == 0;
+    #pragma unroll
+    for (int h = 0; h < group; ++h) {
+        int head = kv_head * group + h;
+        #pragma unroll
+        for (int d = 0; d < features; ++d) query[h][d] = q[head * head_dim + d * lanes_per_key + feature];
+        high[h] = include_sink ? sinks[head] : -INFINITY;
+        total[h] = include_sink ? 1.f : 0.f;
+    }
+    for (int base = first; base < last; base += keys_per_wave) {
+        int key = base + key_lane;
+        bool valid = key < last;
+        int distance = pos - key;
+        const void *row = cache_row(cache, valid ? key : base, kv_head);
+        float k[features], v[features];
+        #pragma unroll
+        for (int d = 0; d < features; ++d) {
+            int column = d * lanes_per_key + feature;
+            k[d] = cache_value(row, column, true);
+            v[d] = cache_value(row, head_dim + column, true);
+        }
+        float rel0 = 0.f, rel1 = 0.f;
+        if (valid && distance < extent) {
+            rel0 = table[distance * relative + feature];
+            rel1 = table[distance * relative + lanes_per_key + feature];
+        }
+        #pragma unroll
+        for (int h = 0; h < group; ++h) {
+            float dot = 0.f;
+            #pragma unroll
+            for (int d = 0; d < features; ++d) dot = fmaf(query[h][d], k[d], dot);
+            const float *rel = r + (kv_head * group + h) * relative;
+            float bias = fmaf(rel[lanes_per_key + feature], rel1, rel[feature] * rel0);
+            #pragma unroll
+            for (int step = lanes_per_key / 2; step; step /= 2) {
+                dot += __shfl_xor(dot, step, lanes_per_key);
+                bias += __shfl_xor(bias, step, lanes_per_key);
+            }
+            if (valid) {
+                float score = fmaf(dot, 0.08838834764831845f, bias);
+                bool larger = score > high[h];
+                float p = expf(-fabsf(score - high[h]));
+                float a = larger ? p : 1.f, b = larger ? 1.f : p;
+                #pragma unroll
+                for (int d = 0; d < features; ++d)
+                    numerators[h][d] = fmaf(b, v[d], numerators[h][d] * a);
+                total[h] = fmaf(total[h], a, b);
+                high[h] = fmaxf(high[h], score);
+            }
+        }
+    }
+    #pragma unroll
+    for (int h = 0; h < group; ++h) {
+        float peak = fmaxf(high[h], __shfl_xor(high[h], lanes_per_key, wave));
+        peak = fmaxf(peak, __shfl_xor(peak, wave / 2, wave));
+        float scale = total[h] ? expf(high[h] - peak) : 0.f;
+        float sum = total[h] * scale;
+        sum += __shfl_xor(sum, lanes_per_key, wave);
+        sum += __shfl_xor(sum, wave / 2, wave);
+        int head = kv_head * group + h;
+        float *out = partial + ((size_t)head * gridDim.z + split) * part_size;
+        #pragma unroll
+        for (int d = 0; d < features; ++d) {
+            float value = numerators[h][d] * scale;
+            value += __shfl_xor(value, lanes_per_key, wave);
+            value += __shfl_xor(value, wave / 2, wave);
+            if (!key_lane) out[d * lanes_per_key + feature] = value;
+        }
+        if (!lane) {
+            out[head_dim] = peak;
+            out[head_dim + 1] = sum;
+        }
+    }
+}
+
 __device__ static float wave_max(float value) {
     for (int offset = wave / 2; offset; offset /= 2)
         value = fmaxf(value, __shfl_down(value, offset, wave));

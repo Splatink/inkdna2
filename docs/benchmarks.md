@@ -253,3 +253,18 @@ and can include host submission gaps.
 
 Reproduce with the 16K Q8_0 command above, change `--prompt-tokens`
 to `65408`, and set `INK_PROFILE=1`.
+
+### Four-key wave32 decode
+
+With `INK_Q8_DECODE_TILE=1`, global Q8_0 decode reads four keys
+per wave and computes the relative score in the same kernel.
+The global cache format and sliding path are unchanged.
+On the 16K `LICENSE` workload above, 128 greedy decode steps
+averaged 26.63 t/s, versus 25.38 t/s in a separate baseline trial
+with the same settings. Tiled decode windows were 26.53–26.69 t/s.
+Prefill results were 390.36 and 389.94 t/s, respectively.
+The two paths produced identical generated text for eight greedy
+tokens on the 23-token multilingual prompt with batch one.
+For that prompt the maximum absolute logit delta was 0.00152,
+and the RMSE was 0.00025.
+[16K tiled decode log](results/rdna2-daslab-q8-tiled-decode-16k.txt)
