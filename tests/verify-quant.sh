@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-model="${INK_MODEL:-$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf}"
+model="${INK_MODEL:-$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf}"
 ref="${INK_REF:-$HOME/Projects/inkdna/engine}"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT

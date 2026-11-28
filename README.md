@@ -1,8 +1,8 @@
 # InkDNA2
 
-An independent C23 inference engine for Inkling-2-Mini-UD-Q2_K_XL on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
+An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT, targeting the [DASLab GSQ-RCO IQ3_S GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF). It also supports the Unsloth UD-Q2_K_XL regression model. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
 
-**Performance status.** The latest measured 65,536-token run averaged 291.73 prompt tokens/s and 16.92 generated tokens/s near the limit. Its first prefill window reached 526.19 tokens/s and its last reached 202.26. The sustained targets of 500 and 25 tokens/s remain unmet. See [benchmark results and methodology](docs/benchmarks.md) and the [session handoff](HANDOFF.md).
+**Performance status.** With DASLab IQ3_S and global Q8_0 KV, a 65,408-token prompt and 128 generated tokens averaged 240.68 prompt tokens/s and 26.28 generated tokens/s; the slowest windows were 147.74 and 26.26 tokens/s respectively. The sustained prefill target of 500 tokens/s remains unmet. See [benchmark results and methodology](docs/benchmarks.md) and the [session handoff](HANDOFF.md).
 
 ## Run
 
@@ -31,7 +31,7 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 | `64k-long` | 65,536 | 1,024 (adaptive KV for decode) |
 | `64k-fast` | 65,536 | 4,096 (adaptive KV and optional rocBLAS) |
 
-The CLI searches the current user’s `~/.models` for a GGUF. It prefers `Inkling-2-Mini-UD-Q2_K_XL.gguf`, then a single matching Inkling 2 Mini Q2_K_XL filename, then the sole GGUF in the directory. Use `--model PATH` or set `INK_MODEL` to override discovery or resolve an ambiguous match. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
+Place `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` in `~/.models`; `run.sh` selects it by default when present. Use `--model PATH` or set `INK_MODEL` to select another file, including the Unsloth regression model. If the DASLab file is absent, the CLI searches `~/.models`, preferring `Inkling-2-Mini-UD-Q2_K_XL.gguf`, then a single matching Inkling 2 Mini Q2_K_XL filename, then the sole GGUF in the directory. Direct invocation of the binary uses that discovery order as well. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 
@@ -74,12 +74,13 @@ This uses FP32 BLAS for large dense and expert projections and qualifying full a
 ```sh
 ./tests/verify-inference.sh
 ./tests/verify-quant.sh
+INK_MODEL="$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf" ./tests/verify-quant.sh
 ./run.sh bench --prompt-tokens 2048 --batch 1024 -n 128
 ./run.sh bench --file /usr/share/common-licenses/GPL-3 \
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
-The quantization check uses the original InkDNA checkout as an optional test oracle. Set `INK_REF` to its built engine directory. The runtime has no dependency on that checkout.
+The quantization check defaults to DASLab and uses the original InkDNA checkout as a test oracle. Set `INK_REF` to its built engine directory and `INK_MODEL` to test another quant. The runtime has no dependency on that checkout.
 
 For fixed token workloads, pass `--prompt-ids PATH` and `--decode-ids PATH`
 to `bench`. Both accept comma-separated or whitespace-separated token IDs.
