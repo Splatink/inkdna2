@@ -13,7 +13,7 @@
 typedef struct { float *base; size_t used, limit; } Arena;
 
 enum {
-    PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SCORES,
+    PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SLIDING, PROFILE_ATTN_GLOBAL,
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
 };
 enum {
@@ -23,7 +23,7 @@ enum {
 typedef struct {
     hipEvent_t event[profile_marks];
     unsigned label[profile_marks], used, batches[2];
-    double total[2][PROFILE_COUNT];
+    double total[2][PROFILE_COUNT], reported[PROFILE_COUNT];
 } Profile;
 typedef struct { Matrix down, gain, forget; } Controller;
 typedef struct {
@@ -944,7 +944,7 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
             LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials, &splits);
         }
     }
-    mark(e, PROFILE_ATTN_SCORES);
+    mark(e, l->sliding ? PROFILE_ATTN_SLIDING : PROFILE_ATTN_GLOBAL);
     const float *gate = multiply(e, l->gate, input[0]);
     ELEMENTS(gate_attention, values, &result, &gate, &values);
     convolve_into(e, out, multiply(e, l->o, result), l->attn_conv, nullptr, s->attn_history, width);
@@ -1192,10 +1192,25 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     return true;
 }
 
+void engine_profile_window(Engine *e, const char *phase, int start, int count) {
+    Profile *p = e->profile;
+    if (!p) return;
+    const char *labels[] = {"other", "qkvr", "sliding-attention", "global-attention",
+                            "attention-output", "router", "experts"};
+    fprintf(stderr, "GPU profile %s [%d,%d) ms", phase, start, start + count);
+    for (int i = 0; i < PROFILE_COUNT; ++i) {
+        double total = p->total[0][i] + p->total[1][i];
+        fprintf(stderr, " %s=%.3f", labels[i], total - p->reported[i]);
+        p->reported[i] = total;
+    }
+    fputc('\n', stderr);
+}
+
 void engine_close(Engine *e) {
     HIP(hipStreamSynchronize(e->stream));
     if (e->profile) {
-        const char *labels[] = {"other", "QKVR projections/norms", "attention scores", "attention gate/output",
+        const char *labels[] = {"other", "QKVR projections/norms", "sliding attention scores",
+                                "global attention scores", "attention gate/output",
                                 "router", "expert projections/activation"};
         for (int kind = 0; kind < 2; ++kind) {
             unsigned batches = e->profile->batches[kind];

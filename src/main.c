@@ -361,6 +361,7 @@ int main(int argc, char **argv) {
             if (opt.benchmark && (i - window >= opt.report || last)) {
                 double now = seconds();
                 report("prefill-window", window, i - window, now - window_start);
+                engine_profile_window(e, "prefill", window, i - window);
                 window = i;
                 window_start = now;
             }
@@ -389,6 +390,7 @@ int main(int argc, char **argv) {
             if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
                 double now = seconds();
                 report("decode-window", prefill_end + window, decoded - window, now - window_start);
+                engine_profile_window(e, "decode", prefill_end + window, decoded - window);
                 window = decoded;
                 window_start = now;
             }
