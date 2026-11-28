@@ -691,12 +691,12 @@ extern "C" __global__ void attention_decode_gqa(float *partial, Cache cache, con
 // key and value across all query heads sharing the KV head.
 extern "C" __global__ __launch_bounds__(32) void attention_decode_q8(float *partial, Cache cache,
                                                const float *q, const float *r, const float *table,
-                                               const float *sinks, const int *position) {
+                                               const float *sinks, const int *position, int split_span) {
     enum { group = heads / kv_heads, lanes_per_key = 8, keys_per_wave = wave / lanes_per_key,
            features = head_dim / lanes_per_key };
     int lane = threadIdx.x, feature = lane % lanes_per_key, key_lane = lane / lanes_per_key;
     int kv_head = blockIdx.x, split = blockIdx.z, pos = *position;
-    int first = split * span, last = min(pos + 1, first + span);
+    int first = split * split_span, last = min(pos + 1, first + split_span);
     float query[group][features], numerators[group][features] = {{0}};
     float high[group], total[group];
     bool include_sink = split == 0 && key_lane == 0;

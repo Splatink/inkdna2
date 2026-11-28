@@ -71,7 +71,7 @@ struct Engine {
     bool adaptive_kv;
     Profile *profile;
     hipGraphExec_t decode_graph;
-    int graph_splits;
+    int graph_splits, graph_sliding_splits, q8_decode_span;
     bool enable_graph, enable_gqa_decode, tile_q8_decode;
     int *position_gpu, *position_host;
     float *logits_host;
@@ -948,12 +948,12 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         int start = e->next_pos + offset;
         int limit = start + count;
         int keys = window ? min_i(window + min_i(query_tile, count) - 1, limit) : limit;
-        int splits = GRID(keys, span);
+        bool tiled_decode = e->tile_q8_decode && attention_cache.q8 && e->n == 1;
+        int splits = GRID(keys, tiled_decode ? e->q8_decode_span : span);
         const float *rel_slice = r + offset * heads * relative;
         const float *query = q + offset * heads * head_dim;
         const float *sink_slice = sink + offset * heads;
         float *slice_result = result + offset * heads * head_dim;
-        bool tiled_decode = e->tile_q8_decode && attention_cache.q8 && e->n == 1;
         if (!tiled_decode)
             LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
                    &e->bias, &rel_slice, (void *)&l->rel_bias, ARG(int, 0));
@@ -965,7 +965,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
 #endif
         if (tiled_decode) {
             LAUNCH(attention_decode_q8, kv_heads, 1, splits, wave, 1, &e->partials,
-                   &attention_cache, &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu);
+                   &attention_cache, &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu,
+                   &e->q8_decode_span);
         } else if (count == 1) {
             if (!window && splits >= 64 && e->enable_gqa_decode) {
                 LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1,
@@ -1137,6 +1138,15 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     const char *graph = getenv("INK_GRAPH");
     e->enable_gqa_decode = !getenv("INK_NO_GQA_DECODE");
     e->tile_q8_decode = q8_kv && getenv("INK_Q8_DECODE_TILE");
+    e->q8_decode_span = span;
+    const char *decode_span = e->tile_q8_decode ? getenv("INK_Q8_DECODE_SPAN") : nullptr;
+    if (decode_span) {
+        char *end;
+        long value = strtol(decode_span, &end, 10);
+        if (end == decode_span || *end || value < span || value > 512 || value % 4)
+            fail("INK_Q8_DECODE_SPAN must be a multiple of four between 128 and 512");
+        e->q8_decode_span = value;
+    }
     e->enable_graph = !e->profile && (!graph || strcmp(graph, "0"));
     e->position_gpu = GPU(int, 1);
     HIP(hipHostMalloc((void **)&e->position_host, sizeof(int), hipHostMallocDefault));
@@ -1350,8 +1360,9 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
     *e->position_host = e->next_pos;
     HIP(hipMemcpyAsync(e->position_gpu, e->position_host, sizeof(int), hipMemcpyHostToDevice, e->stream));
     if (count == 1 && logits && e->enable_graph) {
-        int new_splits = GRID(e->next_pos + 1, span);
-        if (!e->decode_graph || new_splits != e->graph_splits) {
+        int new_splits = GRID(e->next_pos + 1, e->q8_decode_span);
+        int sliding_splits = GRID(min_i(e->next_pos + 1, extent), span);
+        if (!e->decode_graph || new_splits != e->graph_splits || sliding_splits != e->graph_sliding_splits) {
             if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
             e->decode_graph = nullptr;
             hipGraph_t captured;
@@ -1361,6 +1372,7 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
             HIP(hipGraphInstantiate(&e->decode_graph, captured, nullptr, nullptr, 0));
             HIP(hipGraphDestroy(captured));
             e->graph_splits = new_splits;
+            e->graph_sliding_splits = sliding_splits;
         }
         HIP(hipGraphLaunch(e->decode_graph, e->stream));
     } else {

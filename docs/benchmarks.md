@@ -333,3 +333,18 @@ and microbatch 256, the FP32 and FP16 paths each shared nine top-ten
 IDs and the same greedy ID. Their respective logit RMSE values
 against original InkDNA were 0.3791 and 0.3903. The candidate was
 removed after the throughput regression.
+
+### Decode split size
+
+The four-key decode kernel can use `INK_Q8_DECODE_SPAN=384` with
+`INK_Q8_DECODE_TILE=1`. The default span is 128. On a synthetic
+65,536-position resident Q8_0 cache, three trials of the read and
+merge kernels took 0.458–0.480 ms per visit at span 128 and
+0.434–0.451 ms at span 384. A separate two-key wave variant took
+about 0.476 ms for its read kernel versus 0.437–0.438 ms for the
+warm four-key read kernel, and was removed.
+
+On an actual 1,150-token DASLab `LICENSE` prefix, span 128, span
+384, and span 384 with graph replay disabled produced the same
+eight greedy IDs across the 1,152-position split boundary. The
+FP32 and Q8_0 inference regression suite passed.

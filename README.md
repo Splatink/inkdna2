@@ -48,7 +48,8 @@ workspace for the score and value GEMMs.
 Set `INK_Q8_EXPAND_ONCE=1` to reuse each expanded global head group
 across the query slices in a prefill batch. Set `INK_Q8_DECODE_TILE=1`
 to use the four-key wave32 global decode kernel with fused relative
-scores. Both options require `--q8-kv`.
+scores. Both options require `--q8-kv`. With tiled decode,
+`INK_Q8_DECODE_SPAN` accepts multiples of four from 128 through 512.
 
 ## Optional FP32 BLAS prefill
 
