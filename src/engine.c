@@ -194,7 +194,7 @@ static void prepare_kernels(Engine *e, const char *path) {
 #define ENTRY(name) get_kernel(e, &e->kernels[K_##name], #name);
     KERNELS(ENTRY)
 #undef ENTRY
-    const int types[] = {0,8,12,13,14,16,17,18,19,22,23,30,39,40,42};
+    const int types[] = {0,8,12,13,14,16,17,18,19,20,21,22,23,30,39,40,42};
 #ifdef INK_ROCBLAS
     if (e->blas) {
         get_kernel(e, &e->blas_pack, "reorder_q");
@@ -364,7 +364,7 @@ static void check_model(Engine *e) {
     const Tensor *emb = e->embeddings;
     if (gguf_bool(g, "inkling2_loop.loop.varying") || e->vocab <= 0 || (unsigned)e->vocab > emb->shape[1] ||
         emb->rank != 2 || emb->shape[0] != width || emb->shape[1] != gguf_u32(g, "inkling2_loop.vocab_size") ||
-        emb->type != 23 || (unsigned)e->capacity > gguf_u32(g, "inkling2_loop.context_length"))
+        (emb->type != 23 && emb->type != 30) || (unsigned)e->capacity > gguf_u32(g, "inkling2_loop.context_length"))
         fail("Unsupported model embedding, context or loop layout");
     GgufArray pattern = gguf_array(g, "inkling2_loop.attention.sliding_window_pattern", 7);
     GgufArray qheads = gguf_array(g, "inkling2_loop.attention.head_count", 5);
@@ -1213,7 +1213,8 @@ int engine_vocab(const Engine *e) { return e->vocab; }
 static void enqueue(Engine *e, int count, int stride, bool produce_logits) {
     HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice, e->stream));
     float *raw = TEMP(count * width);
-    LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride);
+    int type = e->embeddings->type;
+    LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride, &type);
     float *cur = PERSIST(count * width);
     normalize(e, cur, raw, e->embedding_norm, width, 1, 0, false);
     States blocks = {};

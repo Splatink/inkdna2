@@ -186,10 +186,10 @@ __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix
     }
 }
 
-extern "C" __global__ void embedding(const uint8_t *rows, float *out, int stride) {
+extern "C" __global__ void embedding(const uint8_t *rows, float *out, int stride, int type) {
     int token = blockIdx.y;
     int col = blockIdx.x * blockDim.x + threadIdx.x;
-    if (col < width) out[token * width + col] = decode(23, rows + ((size_t)token) * stride, col);
+    if (col < width) out[token * width + col] = decode(type, rows + ((size_t)token) * stride, col);
 }
 
 // Norms cover a single token, head, or relative head, according to dim.
@@ -443,6 +443,8 @@ UNPACK(16)
 UNPACK(17)
 UNPACK(18)
 UNPACK(19)
+UNPACK(20)
+UNPACK(21)
 UNPACK(22)
 UNPACK(23)
 UNPACK(30)
@@ -475,6 +477,8 @@ MATRIX_KERNELS(16)
 MATRIX_KERNELS(17)
 MATRIX_KERNELS(18)
 MATRIX_KERNELS(19)
+MATRIX_KERNELS(20)
+MATRIX_KERNELS(21)
 MATRIX_KERNELS(22)
 MATRIX_KERNELS(23)
 MATRIX_KERNELS(30)

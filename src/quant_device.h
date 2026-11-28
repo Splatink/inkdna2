@@ -21,6 +21,21 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
         p += (i / 32) * 34;
         return f16(p) * int(((int8_t)p[2 + i % 32]));
     }
+    if (Type == 20) {
+        p += i / 32 * 18;
+        int q = (p[2 + i % 16] >> (4 * (i % 32 / 16))) & 15;
+        return f16(p) * kvalues_iq4nl[q];
+    }
+    if (Type == 21) {
+        p += i / 256 * 110;
+        i %= 256;
+        int group = i / 32;
+        int index = p[2 + i / 4] | (((p[66 + group] >> (i % 32 / 4)) & 1) << 8);
+        int magnitude = (iq3s_grid[index] >> (8 * (i % 4))) & 255;
+        int scale = (p[106 + group / 2] >> (4 * (group % 2))) & 15;
+        int sign = (p[74 + i / 8] >> (i % 8)) & 1;
+        return (f16(p) * (1 + 2 * scale)) * (sign ? -magnitude : magnitude);
+    }
     if (Type == 42) {
         p += (i / 64) * 18;
         return f16(p) * (int((p[2 + (i % 64) / 4] >> (2 * (i % 4))) & 3) - 1);

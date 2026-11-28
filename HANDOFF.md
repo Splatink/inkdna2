@@ -89,12 +89,26 @@ UD-Q2_K_XL as the regression baseline while developing the fast path.
 
 The 3.50 bpw GGUF is installed at
 `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (11,425,259,648 bytes).
-Select it explicitly with `--model` once compatibility is verified.
-Keep its 0.93 GB BF16 embedding table in host memory and add BF16 row
-staging alongside IQ4_XS. Verify the remaining tensor types and layout,
-then compare IQ3_S logits and greedy tokens against a compatible
-reference loading the exact same file. This compatibility work enables
-the benchmark of the optimized engine.
+Select it explicitly with `--model`. The engine stages BF16 embedding
+rows from the host-mapped GGUF alongside the existing IQ4_XS route.
+The DASLab file also needs IQ4_NL and IQ3_S for expert weights. Both
+now dispatch through decode, tiled prefill, and optional rocBLAS unpack.
+The gfx1030 rocBLAS build passed, and host execution of the scalar and
+octet decoders matched original InkDNA's ggml dequantizers on sampled
+rows from both installed models. On DASLab the maximum absolute error
+for BF16, IQ4_NL and IQ3_S was zero across 294,912, 147,456 and 294,912
+values respectively. HIP reported no ROCm-capable device in that session.
+
+On the target GPU, run both quant checks and then compare logits and
+greedy tokens against a compatible reference loading the exact same file.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+./tests/verify-quant.sh
+INK_MODEL="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" ./tests/verify-quant.sh
+./run.sh --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" -p 'Explain DNS caching.' -n 1
+```
+
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
 Use fresh KV, the same prompt IDs and forced continuation as the
