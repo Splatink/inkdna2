@@ -667,13 +667,14 @@ static void allocate_sequence(Engine *e, bool require_full) {
     if (!require_full && override) {
         char *end;
         long value = strtol(override, &end, 10);
-        if (end == override || *end || value < 1 || value > e->capacity) fail("Invalid INK_KV_DEVICE_TOKENS");
+        if (end == override || *end || value < 0 || value > e->capacity) fail("Invalid INK_KV_DEVICE_TOKENS");
         resident = min_i(resident, value);
     }
     void *raw = nullptr;
     int stage_rows = 0;
     while (resident > 0) {
-        stage_rows = allow_stage ? min_i(e->capacity - resident, stage_limit) : 0;
+        int staging_budget = budget_rows - resident * full_count;
+        stage_rows = allow_stage && staging_budget > 0 ? min_i(min_i(e->capacity - resident, stage_limit), staging_budget) : 0;
         size_t bytes = ((size_t)resident * full_count + stage_rows) * row_bytes;
         hipError_t error = hipMalloc(&raw, bytes);
         if (error == hipSuccess) break;
@@ -681,8 +682,9 @@ static void allocate_sequence(Engine *e, bool require_full) {
         (void)hipGetLastError();
         resident -= min_i(resident, 2048);
     }
-    if (!resident) fail("No VRAM available for full-attention KV");
-    float *device = keep_gpu(e, raw, false);
+    // With no room for device rows, read the full cache from mapped host memory.
+    if (!resident) stage_rows = 0;
+    float *device = raw ? keep_gpu(e, raw, false) : nullptr;
     e->full_device = raw;
     if (stage_rows) {
         e->kv_stage = device + (size_t)resident * full_count * row_floats;
@@ -699,7 +701,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
         if (physical_layer(slot) % 6 != 5) continue;
         e->sequence[slot].cache = (Cache){device, host, e->capacity, resident, e->capacity - resident};
         e->sequence[slot].host_tail = host_raw;
-        device += (size_t)resident * row_floats;
+        if (device) device += (size_t)resident * row_floats;
         if (host) {
             host += tail_rows;
             host_raw += tail_rows;
@@ -1140,8 +1142,9 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
         SequenceLayer *s = &e->sequence[slot];
-        HIP(hipMemcpy2DAsync(slot_storage, output_pitch, s->cache.device, resident * head_row_bytes,
-                             device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice, e->stream));
+        if (device_rows)
+            HIP(hipMemcpy2DAsync(slot_storage, output_pitch, s->cache.device, resident * head_row_bytes,
+                                 device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice, e->stream));
         if (host_rows)
             HIP(hipMemcpy2DAsync(slot_storage + device_rows * 2 * head_dim, output_pitch,
                                  s->host_tail, s->cache.tail_capacity * head_row_bytes,
@@ -1151,7 +1154,7 @@ bool engine_prepare_decode(Engine *e, int tokens) {
         slot_storage += limit_per_visit;
     }
     HIP(hipStreamSynchronize(e->stream));
-    release_gpu(e, e->full_device);
+    if (e->full_device) release_gpu(e, e->full_device);
     release_gpu(e, e->full_host);
     e->full_host = nullptr;
     e->full_device = replacement;

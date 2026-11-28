@@ -32,6 +32,9 @@ PY
 INK_KV_DEVICE_TOKENS=8 ./run.sh --adaptive-kv --raw -p "$prompt" --temperature 0 --show-special \
     --context 4096 --batch 32 -n 8 --record-experts "$tmp/experts" > "$tmp/adaptive-text"
 cmp -- "$tmp/direct-text" "$tmp/adaptive-text"
+INK_KV_DEVICE_TOKENS=0 ./run.sh --adaptive-kv --raw -p "$prompt" --temperature 0 --show-special \
+    --context 4096 --batch 32 -n 8 > "$tmp/host-text"
+cmp -- "$tmp/direct-text" "$tmp/host-text"
 awk '{ count[$1] += $3 } END {
     for (i = 0; i < 48; ++i) if (count[i] != 30 * 8) exit 1
 }' "$tmp/experts"
