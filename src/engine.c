@@ -38,13 +38,13 @@ typedef struct {
 } Layer;
 typedef struct {
     Cache cache;
-    const float *host_tail;
+    const void *host_tail;
     float *k_history, *v_history, *attn_history, *ffn_history;
 } SequenceLayer;
 
 #define KERNELS(X) \
     X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
-    X(add) X(gate_attention) X(route) X(combine) X(expert_output_single) X(save_kv) X(kv_single) X(relative_scores) \
+    X(add) X(gate_attention) X(route) X(combine) X(expert_output_single) X(save_kv) X(kv_single) X(expand_q8_kv) X(relative_scores) \
     X(attention_parts) X(attention_decode_gqa) X(attention_prefill) X(attention_merge) X(attention_merge_long)
 #define ENTRY(name) K_##name,
 enum { KERNELS(ENTRY) kernel_count };
@@ -62,6 +62,7 @@ struct Engine {
     float *dequant, *blas_query, *blas_result, *blas_denominator;
     hipFunction_t blas_pack, blas_weight, blas_unpack, blas_gather, blas_scatter;
     float *blas_inputs, *blas_outputs;
+    size_t blas_unpack_values;
     int *blas_counts, *blas_order, *blas_order_gpu, blas_experts;
 #endif
     unsigned *expert_usage;
@@ -90,7 +91,8 @@ struct Engine {
     const float *embedding_norm, *output_norm, *output_query;
     Matrix output;
     uint8_t *embedding_stage, *embedding_data;
-    float *partials, *bias, *logits_gpu, *routing_weights, *kv_stage;
+    float *partials, *bias, *logits_gpu, *routing_weights;
+    void *kv_stage;
     void *full_device, *full_host, *weight_pool;
     size_t kv_stage_bytes;
     int *ids, *counts, *pairs;
@@ -625,7 +627,11 @@ static void prepare_layers(Engine *e) {
     e->output = matrix(e, "output.weight", width, e->embeddings->shape[1], false);
 }
 
-static void allocate_sequence(Engine *e, bool require_full) {
+static size_t cache_head_bytes(bool q8) {
+    return q8 ? q8_head_bytes : 2 * head_dim * sizeof(float);
+}
+
+static void allocate_sequence(Engine *e, bool require_full, bool q8) {
     enum { row_floats = 2 * kv_width, histories = 3 * (2 * kv_width + 2 * width), full_count = 8 };
     float *history = GPU(float, 48 * histories);
     HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
@@ -643,7 +649,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
         s->attn_history = s->v_history + 3 * kv_width;
         s->ffn_history = s->attn_history + 3 * width;
         if (physical_layer(slot) % 6 != 5) {
-            s->cache = (Cache){sliding, nullptr, sliding_capacity, sliding_capacity, 0};
+            s->cache = (Cache){sliding, nullptr, sliding_capacity, sliding_capacity, 0, false};
             sliding += sliding_capacity * row_floats;
         }
     }
@@ -652,7 +658,7 @@ static void allocate_sequence(Engine *e, bool require_full) {
     // Retry the contiguous allocation in smaller steps before mapping the tail.
     size_t available, total;
     HIP(hipMemGetInfo(&available, &total));
-    const size_t row_bytes = row_floats * sizeof(float);
+    const size_t row_bytes = kv_heads * cache_head_bytes(q8);
     const size_t reserve = 448ul << 20;
     const size_t usable = available > reserve ? available - reserve : 0;
     const int budget_rows = usable / row_bytes;
@@ -684,31 +690,31 @@ static void allocate_sequence(Engine *e, bool require_full) {
     }
     // With no room for device rows, read the full cache from mapped host memory.
     if (!resident) stage_rows = 0;
-    float *device = raw ? keep_gpu(e, raw, false) : nullptr;
+    uint8_t *device = raw ? keep_gpu(e, raw, false) : nullptr;
     e->full_device = raw;
     if (stage_rows) {
-        e->kv_stage = device + (size_t)resident * full_count * row_floats;
+        e->kv_stage = device + (size_t)resident * full_count * row_bytes;
         e->kv_stage_bytes = (size_t)stage_rows * row_bytes;
         fprintf(stderr, "Prefill KV staging %zu MiB\n", e->kv_stage_bytes >> 20);
     }
-    size_t tail_rows = (size_t)(e->capacity - resident) * row_floats;
+    size_t tail_rows = (size_t)(e->capacity - resident) * row_bytes;
     void *host_base = nullptr;
-    if (tail_rows) HIP(hipHostMalloc(&host_base, tail_rows * full_count * sizeof(float), hipHostMallocMapped));
-    float *host = host_base ? keep_gpu(e, host_base, true) : nullptr;
+    if (tail_rows) HIP(hipHostMalloc(&host_base, tail_rows * full_count, hipHostMallocMapped));
+    uint8_t *host = host_base ? keep_gpu(e, host_base, true) : nullptr;
     e->full_host = host_base;
-    float *host_raw = host_base;
+    uint8_t *host_raw = host_base;
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
-        e->sequence[slot].cache = (Cache){device, host, e->capacity, resident, e->capacity - resident};
+        e->sequence[slot].cache = (Cache){device, host, e->capacity, resident, e->capacity - resident, q8};
         e->sequence[slot].host_tail = host_raw;
-        if (device) device += (size_t)resident * row_floats;
+        if (device) device += (size_t)resident * row_bytes;
         if (host) {
             host += tail_rows;
             host_raw += tail_rows;
         }
     }
-    fprintf(stderr, "FP32 full-attention cache per visit %d device tokens, %d mapped host tokens\n",
-            resident, e->capacity - resident);
+    fprintf(stderr, "%s full-attention cache per visit %d device tokens, %d mapped host tokens\n",
+            q8 ? "Q8_0" : "FP32", resident, e->capacity - resident);
 }
 
 static void normalize(Engine *e, float *out, const float *in, const float *weight,
@@ -778,28 +784,45 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
     int oldest = window && start >= window ? start - window + 1 : 0;
     int keys = start + count - oldest;
     int slots = count * (heads / kv_heads);
-    // Split the logical key range at the ring wrap or the full-cache device boundary.
-    int row = window ? oldest % cache.capacity : 0;
-    int first_size = min_i(keys, cache.resident - row);
-    const float *blocks[] = {cache.device + row * 2 * head_dim, window ? cache.device : cache.tail};
-    const int sizes[] = {first_size, keys - first_size};
-    const int pitches[] = {cache.resident, window ? cache.resident : cache.tail_capacity};
     const float scale = 0.08838834764831845f, zero = 0.f, one = 1.f;
     void *pack[] = {&e->blas_query, &q, &count};
     launch(e, e->blas_pack, "pack queries", heads, count, 1, head_dim, 1, pack);
     // Partition heads to keep the score matrix within the native score workspace.
     size_t workspace = (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
     int head_batch = min_i(kv_heads, workspace / ((size_t)keys * slots));
+    size_t expanded_values = (size_t)keys * 2 * head_dim;
+    if (cache.q8) head_batch = min_i(head_batch, e->blas_unpack_values / expanded_values);
     for (int first = 0; first < kv_heads; first += head_batch) {
         int group = min_i(head_batch, kv_heads - first);
         float *query = e->blas_query + first * slots * head_dim;
         float *result = e->blas_result + first * slots * head_dim;
         float *denominator = e->blas_denominator + first * slots;
+        // For Q8_0, reuse the weight-unpack scratch one head group at a time.
+        // The same expanded rows feed both GEMMs.
+        const float *blocks[2] = {};
+        int sizes[2], pitches[2];
+        if (cache.q8) {
+            LAUNCH(expand_q8_kv, GRID(keys, 4), group, 1, 128, 1,
+                   &e->dequant, &cache, &keys, &first);
+            blocks[0] = e->dequant;
+            sizes[0] = pitches[0] = keys;
+            sizes[1] = pitches[1] = 0;
+        } else {
+            // Split the range at the ring wrap or device/host boundary.
+            int row = window ? oldest % cache.capacity : 0;
+            sizes[0] = min_i(keys, cache.resident - row);
+            sizes[1] = keys - sizes[0];
+            pitches[0] = cache.resident;
+            pitches[1] = window ? cache.resident : cache.tail_capacity;
+            blocks[0] = (const float *)cache.device + ((size_t)first * pitches[0] + row) * 2 * head_dim;
+            const float *tail = window ? cache.device : cache.tail;
+            if (sizes[1]) blocks[1] = tail + (size_t)first * pitches[1] * 2 * head_dim;
+        }
         for (int i = 0, offset = 0; i < 2; ++i) {
             int size = sizes[i];
             if (!size) continue;
             BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-                 size, slots, head_dim, &scale, blocks[i] + (size_t)first * pitches[i] * 2 * head_dim, 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
+                 size, slots, head_dim, &scale, blocks[i], 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
                  query, head_dim, slots * head_dim, &zero, e->partials + offset, keys,
                  (rocblas_stride)keys * slots, group));
             offset += size;
@@ -811,7 +834,7 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
             int size = sizes[i];
             if (!size) continue;
             BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none, rocblas_operation_none,
-                 head_dim, slots, size, &one, blocks[i] + (size_t)first * pitches[i] * 2 * head_dim + head_dim, 2 * head_dim,
+                 head_dim, slots, size, &one, blocks[i] + head_dim, 2 * head_dim,
                  (rocblas_stride)pitches[i] * 2 * head_dim, e->partials + offset, keys,
                  (rocblas_stride)keys * slots, i ? &one : &zero, result, head_dim, head_dim * slots, group));
             offset += size;
@@ -853,7 +876,7 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     Cache attention_cache = s->cache;
     int tail_positions = e->next_pos + e->n - attention_cache.resident;
     if (e->n >= 8 && s->host_tail && e->kv_stage && tail_positions > 0) {
-        size_t row = 2 * head_dim * sizeof(float);
+        size_t row = cache_head_bytes(attention_cache.q8);
         size_t pitch = e->kv_stage_bytes / kv_heads;
         size_t width_bytes = (size_t)tail_positions * row;
         if (width_bytes <= pitch) {
@@ -874,8 +897,9 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         int wide = min_i(blas_attention_batch, e->n - offset);
         int wide_limit = e->next_pos + offset + wide;
         bool use_blas = e->blas && wide >= 64 &&
-            (window || wide_limit <= attention_cache.resident ||
-             (e->kv_stage && attention_cache.tail == e->kv_stage));
+            (attention_cache.q8 ? (size_t)wide_limit * 2 * head_dim <= e->blas_unpack_values :
+             (window || wide_limit <= attention_cache.resident ||
+              (e->kv_stage && attention_cache.tail == e->kv_stage)));
         if (use_blas) count = wide;
 #endif
         if (l->sliding && k) {
@@ -1004,7 +1028,7 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
     feed_forward(e, l, s, ffn, cur, retained, slot);
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv, bool blas_prefill,
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv, bool blas_prefill, bool q8_kv,
                     const char *profile, const char *record_experts) {
     if (context <= 0 || batch <= 0 || batch > 4096) fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
@@ -1036,6 +1060,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         bool expert_blas = batch >= blas_expert_min_batch;
         size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
+        e->blas_unpack_values = unpack_values;
         e->dequant = GPU(float, unpack_values + 2 * values + blas_attention_batch * heads + 2 * expert_values);
         e->blas_query = e->dequant + unpack_values;
         e->blas_result = e->blas_query + values;
@@ -1082,7 +1107,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         e->expert_usage = GPU(unsigned, 48 * experts);
         HIP(hipMemset(e->expert_usage, 0, 48 * experts * sizeof(unsigned)));
     }
-    allocate_sequence(e, gpu_kv);
+    allocate_sequence(e, gpu_kv, q8_kv);
     if (gpu_kv) upload_weights(e, true, profile);
     prepare_layers(e);
     return e;
@@ -1128,16 +1153,16 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     e->bias = GPU(float, (size_t)heads * extent);
     e->max_batch = 1;
 
-    // Continue with the same FP32 K/V values and convolution history.
+    // Continue with the same packed K/V values and convolution history.
     // Releasing the packed weight pool makes room for the complete cache.
     release_gpu(e, e->weight_pool);
-    const size_t row_floats = 2 * kv_width;
-    const size_t limit_per_visit = (size_t)e->capacity * row_floats;
-    float *replacement = GPU(float, 8 * limit_per_visit);
+    bool q8 = e->sequence[5].cache.q8;
+    const size_t head_row_bytes = cache_head_bytes(q8);
+    const size_t limit_per_visit = (size_t)e->capacity * kv_heads * head_row_bytes;
+    uint8_t *replacement = GPU(uint8_t, 8 * limit_per_visit);
     int device_rows = min_i(e->next_pos, resident);
     int host_rows = e->next_pos - device_rows;
-    float *slot_storage = replacement;
-    const size_t head_row_bytes = 2 * head_dim * sizeof(float);
+    uint8_t *slot_storage = replacement;
     const size_t output_pitch = e->capacity * head_row_bytes;
     for (int slot = 0; slot < 48; ++slot) {
         if (physical_layer(slot) % 6 != 5) continue;
@@ -1146,10 +1171,10 @@ bool engine_prepare_decode(Engine *e, int tokens) {
             HIP(hipMemcpy2DAsync(slot_storage, output_pitch, s->cache.device, resident * head_row_bytes,
                                  device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice, e->stream));
         if (host_rows)
-            HIP(hipMemcpy2DAsync(slot_storage + device_rows * 2 * head_dim, output_pitch,
+            HIP(hipMemcpy2DAsync(slot_storage + device_rows * head_row_bytes, output_pitch,
                                  s->host_tail, s->cache.tail_capacity * head_row_bytes,
                                  host_rows * head_row_bytes, kv_heads, hipMemcpyHostToDevice, e->stream));
-        s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity, 0};
+        s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity, 0, q8};
         s->host_tail = nullptr;
         slot_storage += limit_per_visit;
     }
@@ -1163,7 +1188,7 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     free(e->placements);
     upload_weights(e, true, e->expert_profile);
     prepare_layers(e);
-    fprintf(stderr, "FP32 cache moved to VRAM for decode\n");
+    fprintf(stderr, "%s cache moved to VRAM for decode\n", q8 ? "Q8_0" : "FP32");
     return true;
 }
 

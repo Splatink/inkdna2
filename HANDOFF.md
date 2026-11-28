@@ -86,6 +86,16 @@ UD-Q2_K_XL as the regression baseline while developing the fast path.
    Use separate profiled runs for attribution and commit each verified
    milestone.
 
+InkDNA2 now has opt-in global Q8_0 KV with staged host prefill and
+adaptive decode migration. DASLab reaches all 65,536 positions with
+this cache. The 65,408-token prompt averaged 239.01 t/s and 128 decode
+steps averaged 21.56 t/s. Profile the late prefill and decode windows
+separately. The rocBLAS path currently expands global cache rows per
+query slice. It reaches one head per expansion group beyond 41K at
+batch 2,048. The native decoder still processes one key per wave
+iteration.
+[Q8_0 benchmark record](docs/benchmarks.md#daslab-iq3_s-with-global-q8_0-kv)
+
 ## Benchmark InkDNA2 on DASLab IQ3_S
 
 The 3.50 bpw GGUF is installed at

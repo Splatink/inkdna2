@@ -1,0 +1,22 @@
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,2048) 2048 tokens 4.986 s 410.72 tokens/s
+prefill-window [2048,4096) 2048 tokens 4.922 s 416.07 tokens/s
+prefill-window [4096,6144) 2048 tokens 4.990 s 410.44 tokens/s
+prefill-window [6144,8192) 2048 tokens 5.273 s 388.37 tokens/s
+prefill-window [8192,10240) 2048 tokens 5.347 s 382.99 tokens/s
+prefill-window [10240,12288) 2048 tokens 5.403 s 379.05 tokens/s
+prefill-window [12288,14336) 2048 tokens 5.542 s 369.54 tokens/s
+prefill-window [14336,16384) 2048 tokens 5.630 s 363.76 tokens/s
+prefill [0,16384) 16384 tokens 42.094 s 389.22 tokens/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Decode placement setup 1.069 s
+decode-window [16384,16416) 32 tokens 1.257 s 25.45 tokens/s
+decode-window [16416,16448) 32 tokens 1.251 s 25.58 tokens/s
+decode-window [16448,16480) 32 tokens 1.251 s 25.58 tokens/s
+decode-window [16480,16512) 32 tokens 1.251 s 25.58 tokens/s
+decode [16384,16512) 128 tokens 5.010 s 25.55 tokens/s

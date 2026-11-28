@@ -39,3 +39,12 @@ awk '{ count[$1] += $3 } END {
     for (i = 0; i < 48; ++i) if (count[i] != 30 * 8) exit 1
 }' "$tmp/experts"
 printf '%s\n' 'Adaptive KV migration preserved generated tokens and all expert visits.'
+
+for device_rows in 8 4096; do
+    INK_KV_DEVICE_TOKENS="$device_rows" ./run.sh --q8-kv --adaptive-kv --raw -p "$prompt" \
+        --temperature 0 --show-special --context 4096 --batch 32 -n 8 \
+        --dump-logits "$tmp/q8-$device_rows.logits" > "$tmp/q8-$device_rows.txt"
+done
+cmp -- "$tmp/q8-8.logits" "$tmp/q8-4096.logits"
+cmp -- "$tmp/q8-8.txt" "$tmp/q8-4096.txt"
+printf '%s\n' 'Q8_0 staging and adaptive migration preserved logits and generated text.'

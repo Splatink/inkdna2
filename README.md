@@ -33,7 +33,17 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 
 The CLI searches the current user’s `~/.models` for a GGUF. It prefers `Inkling-2-Mini-UD-Q2_K_XL.gguf`, then a single matching Inkling 2 Mini Q2_K_XL filename, then the sole GGUF in the directory. Use `--model PATH` or set `INK_MODEL` to override discovery or resolve an ambiguous match. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
-The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. All placements retain the original packed weights and FP32 KV values.
+The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
+
+## Q8_0 global KV
+
+Pass `--q8-kv` to store global attention keys and values in 32-element
+Q8_0 blocks. Sliding-window KV remains FP32. At 65,536 positions
+the eight global visits use 1.0625 GiB of packed KV, compared to
+4 GiB in FP32. The option works with the default placement,
+`--adaptive-kv`, and `--gpu-kv`. With optional rocBLAS prefill,
+global attention expands bounded groups of KV heads into shared
+workspace for the score and value GEMMs.
 
 ## Optional FP32 BLAS prefill
 

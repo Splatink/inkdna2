@@ -146,3 +146,42 @@ FP32 KV, 4,096 capacity, batch 32) and InkDNA2 agreed on eight
 greedy IDs and shared nine of the first ten logit ranks. Across
 200,058 first-step logits the RMSE was 0.2804 and the maximum
 absolute difference was 0.8629.
+
+## DASLab IQ3_S with global Q8_0 KV
+
+The optional `--q8-kv` path stores the eight global visits in Q8_0
+and keeps sliding-window attention in FP32. The same DASLab model,
+Radeon RX 6750 XT, HIP build, and raw `LICENSE` workload were used.
+The cache started empty and decode used ordinary greedy sampling.
+Prefill kept all 10,001 MiB of uploaded weights in VRAM. Global KV
+had 275 device and 65,261 mapped-host positions per visit, with a
+135 MiB staging buffer shared across visits. Decode migration made
+the entire global KV allocation resident and kept all weights in
+VRAM.
+
+| Prompt / decode | Batch | Mean prefill | Prefill windows, first / last | Mean decode | Decode windows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16,384 / 128 | 2,048 | 389.22 t/s | 410.72 / 363.76 t/s | 25.55 t/s | 25.45–25.58 t/s |
+| 65,408 / 128 | 2,048 | 239.01 t/s | 410.19 / 146.01 t/s | 21.56 t/s | 21.50–21.60 t/s |
+
+The 16K placement migration took 1.069 s outside the decode timing.
+The 64K migration took 1.141 s, and the benchmark reached all 65,536
+positions. Its minimum prefill and decode windows were 146.01 and
+21.50 t/s, respectively. Both sustained targets remain open. Each
+length has one unprofiled observation.
+[16K Q8_0 log](results/rdna2-daslab-q8-16k.txt) · [64K Q8_0 log](results/rdna2-daslab-q8-64k.txt)
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --q8-kv --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
+  --prompt-tokens 16384 --batch 2048 --report-every 2048 --decode-report-every 32 -n 128
+```
+
+For a 128-token `LICENSE` prefix, FP32 native, Q8_0 native, Q8_0
+batch-one, Q8_0 rocBLAS, and Q8_0 with all global rows mapped on the
+host selected the same first greedy ID (151119). Relative to Q8_0
+native batch 128, the final-logit RMSE was 0.4062 for FP32, 0.2308
+for Q8_0 batch one, and 0.4405 for Q8_0 rocBLAS. The two Q8_0
+native placements had bit-identical prompt logits. These checks
+cover fixed inputs and placements.

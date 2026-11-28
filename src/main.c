@@ -17,7 +17,7 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill;
+    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, q8_kv;
 } Options;
 
 static void usage(FILE *out) {
@@ -37,7 +37,8 @@ static void usage(FILE *out) {
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
         "  --blas-prefill         Use optional FP32 rocBLAS for prefill\n"
-        "  --gpu-kv               Keep FP32 KV in VRAM and spill expert weights if needed\n"
+        "  --q8-kv                Store global attention KV in Q8_0\n"
+        "  --gpu-kv               Keep KV in VRAM and spill expert weights if needed\n"
         "  --adaptive-kv          Rebalance exact KV and expert weights before long decode\n"
         "  --expert-profile PATH  Use routing frequencies for expert residency with --gpu-kv\n"
         "  --record-experts PATH   Save the routing frequencies from this run\n"
@@ -130,6 +131,7 @@ static Options options(int argc, char **argv) {
         else if (IS("--model")) opt.model = VALUE();
         else if (IS("--dump-logits")) opt.dump = VALUE();
         else if (IS("--raw")) opt.raw = true;
+        else if (IS("--q8-kv")) opt.q8_kv = true;
         else if (IS("--gpu-kv")) opt.gpu_kv = true;
         else if (IS("--adaptive-kv")) opt.adaptive_kv = true;
         else if (IS("--blas-prefill")) opt.blas_prefill = true;
@@ -285,7 +287,7 @@ int main(int argc, char **argv) {
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
         if ((size_t)opt.batch > tokens.count) opt.batch = tokens.count;
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill,
+        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv, opt.blas_prefill, opt.q8_kv,
                                 opt.profile, opt.record_experts);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);

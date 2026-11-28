@@ -486,22 +486,56 @@ MATRIX_KERNELS(39)
 MATRIX_KERNELS(40)
 MATRIX_KERNELS(42)
 
-__device__ static float *cache_row(Cache cache, int position, int head) {
+__device__ static void *cache_row(Cache cache, int position, int head) {
     int item = position % cache.capacity;
-    float *base = item < cache.resident ? cache.device : cache.tail;
+    uint8_t *base = (uint8_t *)(item < cache.resident ? cache.device : cache.tail);
     bool in_vram = item < cache.resident;
     int row = in_vram ? item : item - cache.resident;
     int pitch = in_vram ? cache.resident : cache.tail_capacity;
-    return base + ((size_t)head * pitch + row) * 2 * head_dim;
+    return base + ((size_t)head * pitch + row) *
+        (cache.q8 ? q8_head_bytes : 2 * head_dim * sizeof(float));
+}
+
+__device__ static float cache_value(const void *row, int column, bool q8) {
+    if (!q8) return ((const float *)row)[column];
+    const uint8_t *block = (const uint8_t *)row + column / wave * 34;
+    return f16(block) * (int8_t)block[2 + column % wave];
+}
+
+__device__ static void cache_store(void *row, int column, float value, bool q8) {
+    if (!q8) {
+        ((float *)row)[column] = value;
+        return;
+    }
+
+    float maximum = fabsf(value);
+    for (int offset = wave / 2; offset; offset /= 2)
+        maximum = fmaxf(maximum, __shfl_xor(maximum, offset, wave));
+    float scale = maximum / 127.f;
+    int code = scale ? (int)roundf(value * (1.f / scale)) : 0;
+    uint8_t *block = (uint8_t *)row + column / wave * 34;
+    if (column % wave == 0) *(uint16_t *)block = __half_as_ushort(__float2half_rn(scale));
+    block[2 + column % wave] = (uint8_t)code;
+}
+
+extern "C" __global__ void expand_q8_kv(float *out, Cache cache, int keys, int first_head) {
+    int key = blockIdx.x * 4 + threadIdx.x / wave;
+    int lane = threadIdx.x % wave;
+    if (key >= keys) return;
+    const uint8_t *row = (const uint8_t *)cache_row(cache, key, first_head + blockIdx.y);
+    float *target = out + ((size_t)blockIdx.y * keys + key) * 2 * head_dim;
+    #pragma unroll
+    for (int column = lane; column < 2 * head_dim; column += wave)
+        target[column] = cache_value(row, column, true);
 }
 
 extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start, int offset) {
     int token = blockIdx.y;
     int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c < kv_width) {
-        float *p = cache_row(cache, *start + offset + token, c / head_dim) + c % head_dim;
-        p[0] = k[token * kv_width + c];
-        p[head_dim] = v[token * kv_width + c];
+        void *row = cache_row(cache, *start + offset + token, c / head_dim);
+        cache_store(row, c % head_dim, k[token * kv_width + c], cache.q8);
+        cache_store(row, head_dim + c % head_dim, v[token * kv_width + c], cache.q8);
     }
 }
 
@@ -524,9 +558,9 @@ extern "C" __global__ void kv_single(Cache cache, const float *raw_k, const floa
     __syncthreads();
     float k_sum = ks[0] + (ks[1] + ks[2] + ks[3]);
     float v_sum = vs[0] + (vs[1] + vs[2] + vs[3]);
-    float *kv = cache_row(cache, *pos, head) + lane;
-    kv[0] = k * (22.62741661f / fmaxf(sqrtf(k_sum), 22.62741661f));
-    kv[head_dim] = v * rsqrtf(v_sum / head_dim + 1e-6f);
+    void *row = cache_row(cache, *pos, head);
+    cache_store(row, lane, k * (22.62741661f / fmaxf(sqrtf(k_sum), 22.62741661f)), cache.q8);
+    cache_store(row, head_dim + lane, v * rsqrtf(v_sum / head_dim + 1e-6f), cache.q8);
 }
 
 extern "C" __global__ void expert_output_single(float *cur, const float *residual, const float *output,
@@ -574,10 +608,10 @@ extern "C" __global__ void attention_parts(float *partial, Cache cache, const fl
     float high = split ? -INFINITY : sinks[head_row];
     float total = split ? 0.f : 1.f;
     for (int cursor = first; cursor < end; ++cursor) {
-        const float *kv = cache_row(cache, cursor, head / (heads / kv_heads)) + lane;
+        const void *kv = cache_row(cache, cursor, head / (heads / kv_heads));
         float dot = 0;
         #pragma unroll
-        for (int i = 0; i < 4; ++i) dot = fmaf(query_values[i], kv[i * wave], dot);
+        for (int i = 0; i < 4; ++i) dot = fmaf(query_values[i], cache_value(kv, i * wave + lane, cache.q8), dot);
         dot = wave_sum(dot) * 0.08838834764831845f;
         int distance = pos - cursor;
         if (distance < extent) dot += bias[head_row * extent + distance];
@@ -585,7 +619,7 @@ extern "C" __global__ void attention_parts(float *partial, Cache cache, const fl
         const float a = expf(high - new_high);
         const float b = expf(dot - new_high);
         #pragma unroll
-        for (int i = 0; i < 4; ++i) numerator[i] = fmaf(b, kv[head_dim + i * wave], numerator[i] * a);
+        for (int i = 0; i < 4; ++i) numerator[i] = fmaf(b, cache_value(kv, head_dim + i * wave + lane, cache.q8), numerator[i] * a);
         total = fmaf(total, a, b);
         high = new_high;
     }
@@ -614,12 +648,12 @@ extern "C" __global__ void attention_decode_gqa(float *partial, Cache cache, con
         total[h] = split ? 0.f : 1.f;
     }
     for (int key = first; key < end; ++key) {
-        const float *p = cache_row(cache, key, kv_head) + lane;
+        const void *p = cache_row(cache, key, kv_head);
         float k[4], v[4];
         #pragma unroll
         for (int d = 0; d < 4; ++d) {
-            k[d] = p[d * wave];
-            v[d] = p[head_dim + d * wave];
+            k[d] = cache_value(p, d * wave + lane, cache.q8);
+            v[d] = cache_value(p, head_dim + d * wave + lane, cache.q8);
         }
         const int distance = pos - key;
         #pragma unroll
@@ -697,7 +731,7 @@ extern "C" __global__ void attention_prefill(float *partial, Cache cache, const 
         for (int i = threadIdx.x; i < key_tile * head_dim; i += query_tile * wave) {
             const int key = i / head_dim, d = i % head_dim;
             kv_tile[d * (key_tile + 1) + key] =
-                base + key < upper ? cache_row(cache, base + key, kv_head)[d] : 0.f;
+                base + key < upper ? cache_value(cache_row(cache, base + key, kv_head), d, cache.q8) : 0.f;
         }
         __syncthreads();
         #pragma unroll
@@ -726,7 +760,7 @@ extern "C" __global__ void attention_prefill(float *partial, Cache cache, const 
         __syncthreads();
         for (int i = threadIdx.x; i < key_tile * head_dim; i += query_tile * wave) {
             const int key = i / head_dim, d = i % head_dim;
-            kv_tile[i] = base + key < upper ? cache_row(cache, base + key, kv_head)[head_dim + d] : 0.f;
+            kv_tile[i] = base + key < upper ? cache_value(cache_row(cache, base + key, kv_head), head_dim + d, cache.q8) : 0.f;
         }
         __syncthreads();
         #pragma unroll
