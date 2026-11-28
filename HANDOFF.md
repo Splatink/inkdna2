@@ -93,7 +93,9 @@ steps averaged 21.56 t/s. Global attention accounted for 8.887 s in
 the penultimate prefill window and 10.181 ms per decode step. The
 opt-in `INK_Q8_EXPAND_ONCE=1` reuses expanded KV head groups across
 query slices. `INK_Q8_DECODE_TILE=1` increased 16K decode from
-25.38 to 26.63 t/s with the four-key wave32 kernel.
+25.38 to 26.63 t/s with the four-key wave32 kernel. At 64K, both
+options together measured 240.77 t/s prefill and 24.97 t/s decode,
+with the slowest decode window at 24.89 t/s.
 [Q8_0 benchmark record](docs/benchmarks.md#daslab-iq3_s-with-global-q8_0-kv)
 
 ## Benchmark InkDNA2 on DASLab IQ3_S

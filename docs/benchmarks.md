@@ -287,3 +287,23 @@ logits, the grouped run differed from the first sliced run by
 same input. These observations give a repeatability baseline for
 the long-context numerical comparison.
 [16K grouped prefill log](results/rdna2-daslab-q8-grouped-prefill-16k.txt)
+
+### Combined global attention changes at 64K
+
+A second unprofiled 64K run used the same DASLab GGUF, fresh
+context, global Q8_0 and sliding FP32 cache, 2,048-token batches,
+and adaptive placement. It enabled both `INK_Q8_EXPAND_ONCE=1`
+and `INK_Q8_DECODE_TILE=1` on the 65,408 / 128-token `LICENSE`
+workload. The run filled all 65,536 positions.
+
+| Configuration | Mean prefill | Slowest prefill window | Mean decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| Sliced expansion and previous decode | 239.01 t/s | 146.01 t/s | 21.56 t/s | 21.50 t/s |
+| Shared expansion and four-key decode | 240.77 t/s | 147.76 t/s | 24.97 t/s | 24.89 t/s |
+
+Both runs kept 10,001 MiB of weights in VRAM, staged 135 MiB
+of global KV during prefill, and migrated the global cache to
+VRAM before the first decode window. The combined run's migration
+took 1.132 s outside the decode timing. The benchmark checker
+reported failure for both sustained targets.
+[Combined 64K log](results/rdna2-daslab-q8-grouped-tiled-64k.txt)
