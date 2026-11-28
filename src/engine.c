@@ -12,6 +12,11 @@
 
 typedef struct { float *base; size_t used, limit; } Arena;
 
+// The loop FFN is the largest live set: retained state, four messages,
+// normalization, mixing, expert input, reduction and convolution outputs,
+// plus router scores and eight experts' intermediate and down rows.
+enum { temporary_per_token = 10 * width + experts + selected * (inner + width) };
+
 enum {
     PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SLIDING, PROFILE_ATTN_GLOBAL,
     PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
@@ -68,14 +73,14 @@ struct Engine {
 #endif
     unsigned *expert_usage;
     const char *record_experts, *expert_profile;
-    bool adaptive_kv;
+    bool adaptive_kv, expert_half;
     Profile *profile;
     hipGraphExec_t decode_graph;
     int graph_splits, graph_sliding_splits, q8_decode_span;
     bool enable_graph, enable_gqa_decode, tile_q8_decode, q8_flash_half;
     int *position_gpu, *position_host;
     float *logits_host;
-    hipFunction_t kernels[kernel_count], mat[4][43];
+    hipFunction_t kernels[kernel_count], mat[5][43];
     struct { void *ptr; bool mapped; } allocations[80];
     size_t allocation_count;
     Arena temporary, persistent;
@@ -212,8 +217,8 @@ static void prepare_kernels(Engine *e, const char *path) {
         }
     }
 #endif
-    const char *prefix[] = {"vector", "expert_vector", "tiled", "expert_tiled"};
-    for (unsigned family = 0; family < 4; ++family) {
+    const char *prefix[] = {"vector", "expert_vector", "tiled", "expert_tiled", "expert_half"};
+    for (unsigned family = 0; family < (e->expert_half ? 5u : 4u); ++family) {
         for (unsigned i = 0; i < sizeof types / sizeof *types; ++i) {
             char name[32];
             snprintf(name, sizeof name, "%s_%d", prefix[family], types[i]);
@@ -269,8 +274,9 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
     const int *ids = routed ? e->ids : nullptr;
     const int *counts = routed ? e->counts : nullptr;
     const int *pairs = routed ? e->pairs : nullptr;
+    bool half = e->expert_half && routed && n >= blas_expert_min_batch;
 #ifdef INK_ROCBLAS
-    if (e->blas && routed && n >= blas_expert_min_batch && !m.mapped_weights && m.type != 0) {
+    if (!half && e->blas && routed && n >= blas_expert_min_batch && !m.mapped_weights && m.type != 0) {
         project_experts_blas(e, m, in, out, n, stride);
         return;
     }
@@ -311,7 +317,7 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
         launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 128 / lanes), routed ? selected : 1, 1, 128, 1, args);
     } else {
         void *args[] = {&m, &in, &out, &n, &counts, &pairs, &stride};
-        launch(e, e->mat[2 + routed][m.type], "matmul", GRID(m.rows, 32), routed ? 1 : GRID(n, 32),
+        launch(e, e->mat[half ? 4 : 2 + routed][m.type], "matmul", GRID(m.rows, 32), routed ? 1 : GRID(n, 32),
                routed ? experts : 1, 64, 1, args);
     }
 }
@@ -1073,7 +1079,7 @@ static void feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x,
     LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias,
            &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n, &usage);
 #ifdef INK_ROCBLAS
-    if (e->blas && e->n >= blas_expert_min_batch) prepare_expert_blas(e);
+    if (!e->expert_half && e->blas && e->n >= blas_expert_min_batch) prepare_expert_blas(e);
 #endif
     mark(e, PROFILE_ROUTING);
     int hidden_size = e->n * selected * inner;
@@ -1149,6 +1155,7 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->capacity = context;
     e->max_batch = batch;
     e->adaptive_kv = adaptive_kv;
+    e->expert_half = getenv("INK_EXPERT_PACKED_HALF") != nullptr;
     e->expert_profile = profile;
     e->vocab = gguf_u32(model, "inkling2_loop.vocab_size_unpadded");
     check_model(e);
@@ -1192,7 +1199,11 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
 #endif
     prepare_kernels(e, kernels);
     if (!gpu_kv) upload_weights(e, false, nullptr);
-    e->temporary.limit = (size_t)batch * 64000;
+    e->temporary.limit = (size_t)batch * temporary_per_token;
+#ifdef INK_ROCBLAS
+    // Preserve the optional half-attention probability workspace.
+    if (e->blas_attention_f16) e->temporary.limit = (size_t)batch * 64000;
+#endif
     e->persistent.limit = (size_t)batch * width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
@@ -1270,7 +1281,7 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     release_gpu(e, e->persistent.base);
     release_gpu(e, e->partials);
     release_gpu(e, e->bias);
-    e->temporary.limit = 64000;
+    e->temporary.limit = temporary_per_token;
     e->persistent.limit = width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);

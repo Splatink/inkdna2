@@ -103,10 +103,24 @@ __device__ __forceinline__ void matvec_impl(int T, bool Routed, Matrix matrix, c
 
 // Each lane accumulates a register tile. Decoded weights and inputs
 // cross LDS once per K tile and are reused across output rows and tokens.
+typedef _Float16 HalfPair __attribute__((ext_vector_type(2)));
+
+__device__ __forceinline__ uint32_t pack_pair(float first, float second) {
+    HalfPair values = {(_Float16)first, (_Float16)second};
+    return __builtin_bit_cast(uint32_t, values);
+}
+
+__device__ __forceinline__ float dot_pair(uint32_t a, uint32_t b, float sum) {
+    return __builtin_amdgcn_fdot2(__builtin_bit_cast(HalfPair, a),
+                                 __builtin_bit_cast(HalfPair, b), sum, false);
+}
+
 __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix, const float *input,
                                            float *output, int batch, const int *counts, const int *pairs,
-                                           int input_stride) {
-    enum { output_tile = 32, dense_tile = 32, expert_tile = 32, depth = 32 };
+                                           int input_stride, bool half) {
+    enum { output_tile = 32, dense_tile = 32, expert_tile = 32, depth_words = 32 };
+    const int values_per_word = half ? 2 : 1;
+    const int depth = depth_words * values_per_word;
     const int token_tile = routed ? expert_tile : dense_tile;
     const int token_regs = token_tile / 8;
     const int expert = routed ? blockIdx.z : 0;
@@ -118,8 +132,8 @@ __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix
     const int thread = threadIdx.x;
     const int col = thread % 8;
     const int line = thread / 8;
-    __shared__ float w[output_tile][depth + 4];
-    __shared__ float x[dense_tile][depth + 1];
+    __shared__ uint32_t w[output_tile][depth_words + 4];
+    __shared__ uint32_t x[dense_tile][depth_words + 1];
     __shared__ int items[dense_tile];
 
     for (int n0 = start_token; n0 < population; n0 += routed ? token_tile : batch) {
@@ -138,27 +152,35 @@ __device__ __forceinline__ void matmul_impl(int type, bool routed, Matrix matrix
                 if (row < matrix.rows && k + 7 < matrix.cols)
                     decode_octet(type, matrix_row(matrix, expert, row, 0), k, decoded);
                 #pragma unroll
-                for (int j = 0; j < 8; ++j)
-                    w[i / depth][i % depth + j] = decoded[j];
+                for (int j = 0; j < 8 / values_per_word; ++j)
+                    w[i / depth][i % depth / values_per_word + j] = half ?
+                        pack_pair(decoded[2 * j], decoded[2 * j + 1]) : __float_as_uint(decoded[j]);
             }
-            for (int i = thread; i < token_tile * depth; i += 64) {
-                const int item = items[i / depth];
-                const int k = start + i % depth;
-                x[i / depth][i % depth] = item >= 0 && k < matrix.cols ?
-                    input[(size_t)(item / input_stride) * matrix.cols + k] : 0;
+            for (int i = thread; i < token_tile * depth_words; i += 64) {
+                const int item = items[i / depth_words];
+                const int k = start + i % depth_words * values_per_word;
+                uint32_t value = 0;
+                if (item >= 0 && k < matrix.cols) {
+                    const float *row = input + (size_t)(item / input_stride) * matrix.cols + k;
+                    value = half ? pack_pair(row[0], k + 1 < matrix.cols ? row[1] : 0.f) : __float_as_uint(row[0]);
+                }
+                x[i / depth_words][i % depth_words] = value;
             }
             __syncthreads();
             #pragma unroll 8
-            for (int k = 0; k < depth; ++k) {
-                float weight[4];
+            for (int k = 0; k < depth_words; ++k) {
+                uint32_t weight[4];
                 #pragma unroll
                 for (int m = 0; m < 4; ++m) weight[m] = w[col + m * 8][k];
                 #pragma unroll
                 for (int n = 0; n < token_regs; ++n) {
                     if (n0 + line + n * 8 < population) {
-                        float value = x[line + n * 8][k];
+                        uint32_t value = x[line + n * 8][k];
                         #pragma unroll
-                        for (int m = 0; m < 4; ++m) acc[n][m] = fmaf(weight[m], value, acc[n][m]);
+                        for (int m = 0; m < 4; ++m) {
+                            acc[n][m] = half ? dot_pair(weight[m], value, acc[n][m]) :
+                                fmaf(__uint_as_float(weight[m]), __uint_as_float(value), acc[n][m]);
+                        }
                     }
                 }
             }
@@ -462,10 +484,13 @@ extern "C" __global__ void expert_vector_##T(Matrix m, const float *x, float *y,
     matvec_impl(T, true, m, x, y, ids, stride); \
 } \
 extern "C" __global__ void tiled_##T(Matrix m, const float *x, float *y, int n, const int *counts, const int *pairs, int stride) { \
-    matmul_impl(T, false, m, x, y, n, counts, pairs, stride); \
+    matmul_impl(T, false, m, x, y, n, counts, pairs, stride, false); \
 } \
 extern "C" __global__ void expert_tiled_##T(Matrix m, const float *x, float *y, int n, const int *counts, const int *pairs, int stride) { \
-    matmul_impl(T, true, m, x, y, n, counts, pairs, stride); \
+    matmul_impl(T, true, m, x, y, n, counts, pairs, stride, false); \
+} \
+extern "C" __global__ void expert_half_##T(Matrix m, const float *x, float *y, int n, const int *counts, const int *pairs, int stride) { \
+    matmul_impl(T, true, m, x, y, n, counts, pairs, stride, true); \
 }
 
 MATRIX_KERNELS(0)
@@ -879,18 +904,6 @@ extern "C" __global__ void attention_prefill(float *partial, Cache cache, const 
             out[head_dim + 1] = total[j];
         }
     }
-}
-
-typedef _Float16 HalfPair __attribute__((ext_vector_type(2)));
-
-__device__ __forceinline__ uint32_t pack_pair(float first, float second) {
-    HalfPair values = {(_Float16)first, (_Float16)second};
-    return __builtin_bit_cast(uint32_t, values);
-}
-
-__device__ __forceinline__ float dot_pair(uint32_t a, uint32_t b, float sum) {
-    return __builtin_amdgcn_fdot2(__builtin_bit_cast(HalfPair, a),
-                                 __builtin_bit_cast(HalfPair, b), sum, false);
 }
 
 extern "C" __global__ void attention_prefill_q8_half(
