@@ -95,7 +95,11 @@ opt-in `INK_Q8_EXPAND_ONCE=1` reuses expanded KV head groups across
 query slices. `INK_Q8_DECODE_TILE=1` increased 16K decode from
 25.38 to 26.63 t/s with the four-key wave32 kernel. At 64K, both
 options together measured 240.77 t/s prefill and 24.97 t/s decode,
-with the slowest decode window at 24.89 t/s.
+with the slowest decode window at 24.89 t/s. A subsequent
+`INK_Q8_DECODE_SPAN=384` run measured 240.68 t/s prefill and
+26.28 t/s decode. Its slowest decode window was 26.26 t/s, so
+the sustained decode gate passed in that run. The prefill gate
+remains open.
 [Q8_0 benchmark record](docs/benchmarks.md#daslab-iq3_s-with-global-q8_0-kv)
 
 ## Benchmark InkDNA2 on DASLab IQ3_S

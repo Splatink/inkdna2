@@ -348,3 +348,27 @@ On an actual 1,150-token DASLab `LICENSE` prefix, span 128, span
 384, and span 384 with graph replay disabled produced the same
 eight greedy IDs across the 1,152-position split boundary. The
 FP32 and Q8_0 inference regression suite passed.
+
+With span 384 and both global attention options, a fresh unprofiled
+DASLab `LICENSE` run used 65,408 prompt tokens, 128 decode steps and
+batch 2,048. Both caches used the same global Q8_0 / sliding FP32
+precision and placement as the span 128 trial.
+
+| Decode split span | Mean prefill | Slowest prefill window | Mean decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | 240.77 t/s | 147.76 t/s | 24.97 t/s | 24.89 t/s |
+| 384 | 240.68 t/s | 147.74 t/s | 26.28 t/s | 26.26 t/s |
+
+The run covered all 65,536 positions. All four decode windows met
+the 25 t/s requirement, while prefill stayed below 500 t/s.
+[Span 384 run log](results/rdna2-daslab-q8-span384-64k.txt)
+
+Reproduce the isolated read and merge comparison with the ROCm
+headers and runtime installed. The probe generates a synthetic
+resident Q8_0 cache and compares merged output with span 128.
+
+```sh
+cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-decode.c \
+  -lamdhip64 -lm -o /tmp/bench-q8-decode
+/tmp/bench-q8-decode build/kernels.co
+```
