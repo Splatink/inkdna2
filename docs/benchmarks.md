@@ -227,3 +227,29 @@ unavailable locally.
 [2K trial 2](results/rdna2-daslab-tideglass-2048-2.txt) ·
 [16K trial 1](results/rdna2-daslab-tideglass-16384-1.txt) ·
 [16K trial 2](results/rdna2-daslab-tideglass-16384-2.txt)
+
+## DASLab 64K profile by window
+
+A separate `INK_PROFILE=1` run used the same Q8_0 global cache,
+FP32 sliding cache, empty initial context, `LICENSE` input,
+2,048-token batches and 65,408 / 128 prompt / decode counts.
+The same 10,001 MiB of weights stayed on device. Replay was disabled
+for profiling. The GPU event totals below are per window.
+
+| Prefill positions | Global attention | Sliding attention | Expert projections and activation |
+| --- | ---: | ---: | ---: |
+| 0–2,048 | 0.098 s | 0.407 s | 3.257 s |
+| 18,432–20,480 | 1.164 s | 0.434 s | 3.297 s |
+| 61,440–63,488 | 8.887 s | 0.452 s | 3.251 s |
+| 63,488–65,408 | 8.639 s | 0.415 s | 3.153 s |
+
+Across 128 decode steps, global attention averaged 10.181 ms per
+step, sliding attention 4.472 ms, and experts 7.846 ms. Global
+attention is the largest identified category in the late prefill
+windows and grows with the prompt. Experts dominate the early
+prefill windows. These categories include work between stream events
+and can include host submission gaps.
+[64K GPU event log](results/rdna2-daslab-q8-64k-profile.txt)
+
+Reproduce with the 16K Q8_0 command above, change `--prompt-tokens`
+to `65408`, and set `INK_PROFILE=1`.

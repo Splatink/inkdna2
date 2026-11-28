@@ -1,0 +1,96 @@
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,2048) 2048 tokens 4.992 s 410.22 tokens/s
+GPU profile prefill [0,2048) ms other=271.807 qkvr=631.560 sliding-attention=407.141 global-attention=97.758 attention-output=278.939 router=46.324 experts=3256.761
+prefill-window [2048,4096) 2048 tokens 4.916 s 416.64 tokens/s
+GPU profile prefill [2048,4096) ms other=267.322 qkvr=399.504 sliding-attention=435.316 global-attention=209.917 attention-output=280.551 router=46.581 experts=3274.945
+prefill-window [4096,6144) 2048 tokens 4.973 s 411.86 tokens/s
+GPU profile prefill [4096,6144) ms other=268.143 qkvr=398.556 sliding-attention=426.593 global-attention=294.589 attention-output=283.186 router=46.986 experts=3253.274
+prefill-window [6144,8192) 2048 tokens 5.260 s 389.35 tokens/s
+GPU profile prefill [6144,8192) ms other=267.615 qkvr=399.484 sliding-attention=434.955 global-attention=543.443 attention-output=281.432 router=46.595 experts=3285.132
+prefill-window [8192,10240) 2048 tokens 5.339 s 383.60 tokens/s
+GPU profile prefill [8192,10240) ms other=267.761 qkvr=399.189 sliding-attention=427.891 global-attention=634.277 attention-output=282.799 router=46.720 experts=3279.188
+prefill-window [10240,12288) 2048 tokens 5.389 s 380.01 tokens/s
+GPU profile prefill [10240,12288) ms other=267.422 qkvr=398.625 sliding-attention=427.039 global-attention=668.432 attention-output=281.558 router=46.622 experts=3298.685
+prefill-window [12288,14336) 2048 tokens 5.535 s 369.99 tokens/s
+GPU profile prefill [12288,14336) ms other=267.251 qkvr=399.083 sliding-attention=435.440 global-attention=804.441 attention-output=281.413 router=46.727 experts=3299.862
+prefill-window [14336,16384) 2048 tokens 5.616 s 364.64 tokens/s
+GPU profile prefill [14336,16384) ms other=267.447 qkvr=399.510 sliding-attention=435.129 global-attention=899.310 attention-output=281.750 router=46.867 experts=3285.385
+prefill-window [16384,18432) 2048 tokens 5.734 s 357.18 tokens/s
+GPU profile prefill [16384,18432) ms other=267.533 qkvr=399.295 sliding-attention=428.141 global-attention=1027.542 attention-output=281.710 router=46.644 experts=3281.864
+prefill-window [18432,20480) 2048 tokens 5.891 s 347.62 tokens/s
+GPU profile prefill [18432,20480) ms other=267.922 qkvr=399.298 sliding-attention=433.606 global-attention=1163.888 attention-output=281.788 router=46.677 experts=3297.277
+prefill-window [20480,22528) 2048 tokens 6.218 s 329.38 tokens/s
+GPU profile prefill [20480,22528) ms other=267.361 qkvr=399.307 sliding-attention=442.458 global-attention=1497.194 attention-output=281.613 router=46.836 experts=3281.872
+prefill-window [22528,24576) 2048 tokens 6.393 s 320.34 tokens/s
+GPU profile prefill [22528,24576) ms other=267.271 qkvr=399.688 sliding-attention=434.129 global-attention=1687.788 attention-output=281.547 router=46.805 experts=3274.987
+prefill-window [24576,26624) 2048 tokens 6.465 s 316.77 tokens/s
+GPU profile prefill [24576,26624) ms other=267.687 qkvr=399.281 sliding-attention=440.117 global-attention=1766.609 attention-output=281.906 router=46.597 experts=3261.963
+prefill-window [26624,28672) 2048 tokens 6.837 s 299.54 tokens/s
+GPU profile prefill [26624,28672) ms other=267.668 qkvr=398.783 sliding-attention=433.442 global-attention=2139.156 attention-output=280.792 router=46.575 experts=3269.681
+prefill-window [28672,30720) 2048 tokens 7.158 s 286.13 tokens/s
+GPU profile prefill [28672,30720) ms other=267.097 qkvr=398.243 sliding-attention=433.039 global-attention=2462.767 attention-output=280.220 router=46.667 experts=3268.512
+prefill-window [30720,32768) 2048 tokens 9.944 s 205.94 tokens/s
+GPU profile prefill [30720,32768) ms other=267.416 qkvr=399.044 sliding-attention=441.291 global-attention=5235.786 attention-output=279.987 router=46.517 experts=3273.349
+prefill-window [32768,34816) 2048 tokens 8.292 s 246.99 tokens/s
+GPU profile prefill [32768,34816) ms other=267.083 qkvr=399.204 sliding-attention=439.569 global-attention=3597.252 attention-output=279.748 router=46.406 experts=3261.590
+prefill-window [34816,36864) 2048 tokens 7.666 s 267.14 tokens/s
+GPU profile prefill [34816,36864) ms other=266.800 qkvr=398.652 sliding-attention=431.965 global-attention=2981.498 attention-output=279.728 router=46.478 experts=3260.112
+prefill-window [36864,38912) 2048 tokens 7.957 s 257.38 tokens/s
+GPU profile prefill [36864,38912) ms other=267.125 qkvr=398.814 sliding-attention=448.621 global-attention=3254.788 attention-output=279.986 router=46.497 experts=3260.281
+prefill-window [38912,40960) 2048 tokens 8.180 s 250.36 tokens/s
+GPU profile prefill [38912,40960) ms other=267.054 qkvr=399.279 sliding-attention=455.019 global-attention=3462.203 attention-output=280.169 router=46.558 experts=3268.955
+prefill-window [40960,43008) 2048 tokens 9.737 s 210.34 tokens/s
+GPU profile prefill [40960,43008) ms other=266.963 qkvr=398.947 sliding-attention=454.204 global-attention=5039.518 attention-output=280.039 router=46.659 experts=3249.307
+prefill-window [43008,45056) 2048 tokens 10.792 s 189.78 tokens/s
+GPU profile prefill [43008,45056) ms other=266.901 qkvr=398.762 sliding-attention=451.781 global-attention=6088.202 attention-output=279.221 router=46.283 experts=3259.525
+prefill-window [45056,47104) 2048 tokens 11.176 s 183.24 tokens/s
+GPU profile prefill [45056,47104) ms other=266.694 qkvr=398.843 sliding-attention=450.878 global-attention=6484.593 attention-output=278.709 router=46.444 experts=3249.244
+prefill-window [47104,49152) 2048 tokens 11.327 s 180.81 tokens/s
+GPU profile prefill [47104,49152) ms other=266.862 qkvr=398.297 sliding-attention=450.030 global-attention=6621.471 attention-output=278.356 router=46.521 experts=3263.906
+prefill-window [49152,51200) 2048 tokens 11.820 s 173.26 tokens/s
+GPU profile prefill [49152,51200) ms other=266.723 qkvr=398.588 sliding-attention=456.939 global-attention=7128.615 attention-output=278.376 router=46.505 experts=3243.385
+prefill-window [51200,53248) 2048 tokens 12.098 s 169.28 tokens/s
+GPU profile prefill [51200,53248) ms other=266.671 qkvr=397.859 sliding-attention=453.560 global-attention=7398.865 attention-output=278.223 router=46.359 experts=3255.553
+prefill-window [53248,55296) 2048 tokens 12.262 s 167.02 tokens/s
+GPU profile prefill [53248,55296) ms other=266.871 qkvr=398.406 sliding-attention=449.147 global-attention=7564.454 attention-output=278.643 router=46.580 experts=3256.860
+prefill-window [55296,57344) 2048 tokens 12.787 s 160.17 tokens/s
+GPU profile prefill [55296,57344) ms other=267.028 qkvr=398.118 sliding-attention=450.635 global-attention=8089.263 attention-output=279.497 router=46.652 experts=3254.359
+prefill-window [57344,59392) 2048 tokens 12.904 s 158.71 tokens/s
+GPU profile prefill [57344,59392) ms other=267.033 qkvr=398.498 sliding-attention=454.788 global-attention=8198.955 attention-output=279.549 router=46.457 experts=3258.076
+prefill-window [59392,61440) 2048 tokens 13.354 s 153.36 tokens/s
+GPU profile prefill [59392,61440) ms other=266.669 qkvr=399.001 sliding-attention=454.116 global-attention=8657.513 attention-output=278.960 router=46.612 experts=3250.247
+prefill-window [61440,63488) 2048 tokens 13.581 s 150.79 tokens/s
+GPU profile prefill [61440,63488) ms other=267.167 qkvr=398.109 sliding-attention=451.678 global-attention=8886.676 attention-output=278.903 router=46.465 experts=3251.410
+prefill-window [63488,65408) 1920 tokens 13.143 s 146.08 tokens/s
+GPU profile prefill [63488,65408) ms other=254.947 qkvr=376.888 sliding-attention=415.179 global-attention=8638.855 attention-output=257.676 router=44.663 experts=3152.769
+prefill [0,65408) 65408 tokens 273.739 s 238.94 tokens/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Decode placement setup 1.147 s
+decode-window [65408,65440) 32 tokens 1.488 s 21.50 tokens/s
+GPU profile decode [65408,65440) ms other=345.271 qkvr=159.280 sliding-attention=143.170 global-attention=325.799 attention-output=98.198 router=100.379 experts=251.156
+decode-window [65440,65472) 32 tokens 1.487 s 21.52 tokens/s
+GPU profile decode [65440,65472) ms other=345.532 qkvr=159.170 sliding-attention=143.200 global-attention=325.738 attention-output=98.201 router=100.504 experts=251.129
+decode-window [65472,65504) 32 tokens 1.487 s 21.53 tokens/s
+GPU profile decode [65472,65504) ms other=345.286 qkvr=158.894 sliding-attention=142.943 global-attention=325.784 attention-output=98.125 router=100.302 experts=251.058
+decode-window [65504,65536) 32 tokens 1.485 s 21.55 tokens/s
+GPU profile decode [65504,65536) ms other=344.770 qkvr=158.651 sliding-attention=143.051 global-attention=325.843 attention-output=98.000 router=100.246 experts=251.001
+decode [65408,65536) 128 tokens 5.947 s 21.52 tokens/s
+GPU profile prefill, other 266.979 ms/batch
+GPU profile prefill, QKVR projections/norms 405.460 ms/batch
+GPU profile prefill, sliding attention scores 440.120 ms/batch
+GPU profile prefill, global attention scores 3850.801 ms/batch
+GPU profile prefill, attention gate/output 279.593 ms/batch
+GPU profile prefill, router 46.527 ms/batch
+GPU profile prefill, expert projections/activation 3263.697 ms/batch
+GPU profile single, other 10.788 ms/batch
+GPU profile single, QKVR projections/norms 4.969 ms/batch
+GPU profile single, sliding attention scores 4.472 ms/batch
+GPU profile single, global attention scores 10.181 ms/batch
+GPU profile single, attention gate/output 3.067 ms/batch
+GPU profile single, router 3.136 ms/batch
+GPU profile single, expert projections/activation 7.846 ms/batch
