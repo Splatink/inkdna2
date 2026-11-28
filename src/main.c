@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "tokenizer.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <math.h>
@@ -14,9 +15,11 @@
 
 typedef struct {
     const char *model, *kernels, *file, *prompt, *effort, *dump, *profile, *record_experts;
+    const char *prompt_ids, *decode_ids;
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
+    bool explicit_prompt_count, explicit_decode_count;
     bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, q8_kv;
 } Options;
 
@@ -45,6 +48,8 @@ static void usage(FILE *out) {
         "  --show-special         Print control tokens along with generated text\n"
         "  --report-every N       Prefill benchmark window (default 1024)\n"
         "  --decode-report-every N  Decode benchmark window (default 32)\n"
+        "  --prompt-ids PATH      Benchmark exact prompt IDs (comma or whitespace separated)\n"
+        "  --decode-ids PATH      Benchmark forced decode IDs in the same format\n"
         "  --prompt-tokens N      Benchmark prompt size (repeat or truncate input)\n"
         "  --dump-logits PATH     Save last prompt logits as little-endian FP32\n",
         out);
@@ -119,10 +124,16 @@ static Options options(int argc, char **argv) {
         if (IS("--help") || IS("-h")) { usage(stdout); exit(EXIT_SUCCESS); }
         else if (IS("--prompt") || IS("-p")) opt.prompt = VALUE();
         else if (IS("--file") || IS("-f")) opt.file = VALUE();
-        else if (IS("--generate") || IS("-n")) opt.generate = number(VALUE(), 0, 1048576);
-        else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
+        else if (IS("--generate") || IS("-n")) {
+            opt.generate = number(VALUE(), 0, 1048576);
+            opt.explicit_decode_count = true;
+        } else if (IS("--context")) opt.context = number(VALUE(), 1, 1048576);
         else if (IS("--batch")) opt.batch = number(VALUE(), 1, 4096);
-        else if (IS("--prompt-tokens")) opt.bench_prompt = number(VALUE(), 1, 1048576);
+        else if (IS("--prompt-tokens")) {
+            opt.bench_prompt = number(VALUE(), 1, 1048576);
+            opt.explicit_prompt_count = true;
+        } else if (IS("--prompt-ids")) opt.prompt_ids = VALUE();
+        else if (IS("--decode-ids")) opt.decode_ids = VALUE();
         else if (IS("--report-every")) opt.report = number(VALUE(), 1, 1048576);
         else if (IS("--decode-report-every")) opt.decode_report = number(VALUE(), 1, 1048576);
         else if (IS("--seed")) opt.seed = number(VALUE(), 0, INT32_MAX);
@@ -144,7 +155,12 @@ static Options options(int argc, char **argv) {
     }
     if (opt.gpu_kv && opt.adaptive_kv) fail("Choose --gpu-kv or --adaptive-kv");
     if (opt.file && opt.prompt) fail("Use either --file or --prompt");
-    if (!opt.benchmark && opt.bench_prompt) fail("--prompt-tokens requires bench mode");
+    if (!opt.benchmark && (opt.bench_prompt || opt.prompt_ids || opt.decode_ids))
+        fail("--prompt-tokens, --prompt-ids and --decode-ids require bench mode");
+    if (opt.prompt_ids && (opt.file || opt.prompt)) fail("Use --prompt-ids or a text prompt");
+    if (opt.decode_ids && !strcmp(opt.decode_ids, "-") &&
+        ((opt.prompt_ids && !strcmp(opt.prompt_ids, "-")) || (opt.file && !strcmp(opt.file, "-"))))
+        fail("Only one token input can read stdin");
     if (!opt.tokenize && (!opt.kernels || !*opt.kernels)) fail("Use ./run.sh or set INK_KERNELS");
     return opt;
 }
@@ -210,6 +226,33 @@ static Text read_prompt(const char *path) {
     return (Text){text, length};
 }
 
+static Tokens read_ids(const char *path, unsigned vocab) {
+    Text text = read_prompt(path);
+    char *data = realloc((char *)text.data, text.size + 1);
+    if (!data) fail("Cannot terminate token input");
+    data[text.size] = '\0';
+    Tokens ids = {};
+    char *end = data + text.size;
+    for (char *at = data; at < end;) {
+        if (*at == ',' || isspace((unsigned char)*at)) {
+            ++at;
+            continue;
+        }
+        char *next;
+        errno = 0;
+        long id = strtol(at, &next, 10);
+        if (next == at || errno || id < 0 || id >= vocab ||
+            (next < end && *next != ',' && !isspace((unsigned char)*next)))
+            fail("Invalid token ID at byte %zu in %s", (size_t)(at - data), path);
+        if (ids.count == 1048576) fail("Token ID file exceeds 1,048,576 entries: %s", path);
+        tokens_push(&ids, (int)id);
+        at = next;
+    }
+    free(data);
+    if (!ids.count) fail("Empty token ID file %s", path);
+    return ids;
+}
+
 static double seconds(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t)) fail("Cannot read monotonic clock");
@@ -267,17 +310,30 @@ int main(int argc, char **argv) {
     const char *default_prompt =
         "The quick brown fox jumps over the lazy dog. The sentence uses each letter of the English alphabet. "
         "Typography samples often include it to show how a font renders lowercase letters. ";
-    Text prompt = opt.file ? read_prompt(opt.file) : opt.prompt ? (Text){opt.prompt, strlen(opt.prompt)} :
+    Text prompt = opt.prompt_ids ? (Text){} : opt.file ? read_prompt(opt.file) : opt.prompt ? (Text){opt.prompt, strlen(opt.prompt)} :
         opt.benchmark ? (Text){default_prompt, strlen(default_prompt)} : read_prompt("-");
     Tokens tokens = {};
-    if (opt.raw) tokenizer_encode(t, prompt, &tokens);
+    Tokens forced = {};
+    unsigned vocab_size = (opt.prompt_ids || opt.decode_ids) ?
+        gguf_u32(&g, "inkling2_loop.vocab_size_unpadded") : 0;
+    if (opt.decode_ids) {
+        forced = read_ids(opt.decode_ids, vocab_size);
+        if (opt.explicit_decode_count && (size_t)opt.generate != forced.count)
+            fail("--generate must equal the decode ID count (%zu)", forced.count);
+        opt.generate = forced.count;
+    }
+    if (opt.prompt_ids) {
+        tokens = read_ids(opt.prompt_ids, vocab_size);
+        if (opt.explicit_prompt_count && (size_t)opt.bench_prompt != tokens.count)
+            fail("--prompt-tokens must equal the prompt ID count (%zu)", tokens.count);
+    } else if (opt.raw) tokenizer_encode(t, prompt, &tokens);
     else tokenizer_chat(t, prompt, opt.effort, &tokens);
     if (!tokens.count) fail("Empty prompt");
     if (opt.tokenize) {
         for (size_t i = 0; i < tokens.count; ++i) printf("%s%d", i ? " " : "", tokens.data[i]);
         putchar('\n');
     } else {
-        if (opt.benchmark) {
+        if (opt.benchmark && !opt.prompt_ids) {
             size_t source_count = tokens.count;
             for (size_t i = source_count; i < (size_t)opt.bench_prompt; ++i)
                 tokens_push(&tokens, tokens.data[i % source_count]);
@@ -291,6 +347,7 @@ int main(int argc, char **argv) {
                                 opt.profile, opt.record_experts);
         int vocab = engine_vocab(e);
         float *logits = allocate(vocab, sizeof *logits);
+        if (forced.count) fprintf(stderr, "Forced decode IDs %zu\n", forced.count);
         double start = seconds(), window_start = start;
         int window = 0;
         int need_logits = opt.generate || opt.dump;
@@ -319,7 +376,7 @@ int main(int argc, char **argv) {
         int prefill_end = engine_position(e);
         window = 0;
         for (; emitted < opt.generate; ++emitted) {
-            int token = sample(logits, vocab, opt.temperature, &rng);
+            int token = forced.count ? forced.data[emitted] : sample(logits, vocab, opt.temperature, &rng);
             if (!opt.benchmark) {
                 if (tokenizer_stop(t, token)) break;
                 Text piece = tokenizer_piece(t, token, opt.special);
@@ -344,6 +401,7 @@ int main(int argc, char **argv) {
     if (opt.file || (!opt.prompt && !opt.benchmark)) free((char *)prompt.data);
     free(interactive);
     free(tokens.data);
+    free(forced.data);
     tokenizer_close(t);
     gguf_close(&g);
 }

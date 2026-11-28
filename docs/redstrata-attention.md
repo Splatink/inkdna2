@@ -81,3 +81,28 @@ on the GPU. Its growing FP32 KV footprint is a separate constraint
 from expert transfer overlap. The reference's Q4_0-specific projection
 kernels apply to Tideglass weights, while the DASLab expert tensors
 require their own formats.
+
+## Replay the published token IDs
+
+The 2K and 16K ID files can be reconstructed from the pinned RedStrata
+checkout. The preparation script compares the comma-separated files to
+the published campaign's SHA-256 values. The optional `--history`
+argument verifies the 64K prompt if the original archived file is
+available. The forced suffix for 64K is the same as for 16K. Use
+`--context 65664` for a 65,536-ID prompt and its 128-ID suffix.
+[Published measurements and input hashes](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/bench/results/2026-11-27-tideglass-unbound-v3/measurements.json)
+
+```sh
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+python3 tests/prepare-redstrata.py /path/to/RedStrata "$model" /tmp/tideglass-ids
+./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+  --context 65536 --batch 2048 --report-every 2048 --decode-report-every 32 \
+  --prompt-ids /tmp/tideglass-ids/16384-prompt.csv \
+  --decode-ids /tmp/tideglass-ids/16384-decode.csv
+```
+
+The CLI uses the file lengths directly. The benchmark computes logits
+after every forced ID and times all submitted decode steps. RedStrata
+measures N−1 intervals after the first emitted ID. InkDNA2's
+`--q8-kv` applies to global attention, while its sliding-window cache
+uses FP32. The shared IDs align the token workload across the two GGUFs.
