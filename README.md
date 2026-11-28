@@ -51,6 +51,13 @@ to use the four-key wave32 global decode kernel with fused relative
 scores. Both options require `--q8-kv`. With tiled decode,
 `INK_Q8_DECODE_SPAN` accepts multiples of four from 128 through 512.
 
+For global prefill experiments, `INK_Q8_ATTN_F16=1` enables
+half-input rocBLAS attention and `INK_Q8_FLASH_F16=1` selects
+native packed-half flash attention. Both retain FP32 accumulation
+and require `--q8-kv`. The rocBLAS option also requires
+`--blas-prefill`.
+[Timing and parity results](docs/benchmarks.md#packed-half-global-prefill-experiments)
+
 ## Optional FP32 BLAS prefill
 
 With rocBLAS development files and the applicable RDNA2 kernel library installed:

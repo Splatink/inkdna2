@@ -372,3 +372,41 @@ cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-decode.c \
   -lamdhip64 -lm -o /tmp/bench-q8-decode
 /tmp/bench-q8-decode build/kernels.co
 ```
+
+### Packed-half global prefill experiments
+
+The global attention paths below share the DASLab file, fresh 65,536
+capacity, batch 2,048, `LICENSE` token IDs and Q8_0 global / FP32
+sliding KV. All ran 128 ordinary decode steps with the four-key
+kernel and split span 384. Prefill staged 135 MiB of packed KV and
+kept 10,001 MiB of weights on the GPU in all three trials.
+
+| Global attention | Mean prefill | Final prefill window | Mean decode |
+| --- | ---: | ---: | ---: |
+| FP32 rocBLAS, shared KV expansion | 392.33 t/s | 367.57 t/s | 26.45 t/s |
+| FP16 rocBLAS inputs, FP32 accumulation | 396.12 t/s | 371.13 t/s | 26.53 t/s |
+| Native packed-half flash | 382.37 t/s | 348.79 t/s | 26.46 t/s |
+
+The native path uses packed half-dot instructions in the score and
+value products. It computes relative bias inside each query tile
+and writes online softmax partials per 1,024-key split. The rocBLAS
+FP16 option expands KV once per head group and uses existing
+scratch for half probabilities. Both paths keep FP32 scores,
+normalizers and GEMM accumulators.
+
+All three paths selected greedy ID 155226 after the 16K prompt.
+The FP16 rocBLAS and native paths had logit RMSE 1.3824 and 1.4270
+against the FP32 rocBLAS run. At 4,096 prompt IDs, comparison with
+original InkDNA on the same DASLab file gave RMSE 0.3791 for FP32
+rocBLAS, 0.4071 for FP16 rocBLAS and 0.4116 for native half flash.
+All shared nine top-ten IDs with the reference and chose greedy ID
+11. The reference used Q8_0 KV throughout, 8,192 context and batch
+256. These are fixed-prompt checks.
+
+Use the 16K Q8_0 benchmark command with `INK_Q8_DECODE_TILE=1` and
+`INK_Q8_DECODE_SPAN=384`. Set `INK_Q8_EXPAND_ONCE=1` for the
+FP32 trial, `INK_Q8_ATTN_F16=1` for half-input BLAS, or
+`INK_Q8_FLASH_F16=1` for native flash.
+[FP32 log](results/rdna2-daslab-q8-fp32-attention-16k.txt) ·
+[FP16 BLAS log](results/rdna2-daslab-q8-f16-attention-16k.txt) ·
+[Native flash log](results/rdna2-daslab-q8-native-half-flash-16k.txt)

@@ -518,15 +518,18 @@ __device__ static void cache_store(void *row, int column, float value, bool q8) 
     block[2 + column % wave] = (uint8_t)code;
 }
 
-extern "C" __global__ void expand_q8_kv(float *out, Cache cache, int keys, int first_head) {
+extern "C" __global__ void expand_q8_kv(void *out, Cache cache, int keys, int first_head, bool half) {
     int key = blockIdx.x * 4 + threadIdx.x / wave;
     int lane = threadIdx.x % wave;
     if (key >= keys) return;
     const uint8_t *row = (const uint8_t *)cache_row(cache, key, first_head + blockIdx.y);
-    float *target = out + ((size_t)blockIdx.y * keys + key) * 2 * head_dim;
+    size_t target = ((size_t)blockIdx.y * keys + key) * 2 * head_dim;
     #pragma unroll
-    for (int column = lane; column < 2 * head_dim; column += wave)
-        target[column] = cache_value(row, column, true);
+    for (int column = lane; column < 2 * head_dim; column += wave) {
+        float value = cache_value(row, column, true);
+        if (half) ((__half *)out)[target + column] = __float2half_rn(value);
+        else ((float *)out)[target + column] = value;
+    }
 }
 
 extern "C" __global__ void save_kv(Cache cache, const float *k, const float *v, const int *start, int offset) {
@@ -878,6 +881,128 @@ extern "C" __global__ void attention_prefill(float *partial, Cache cache, const 
     }
 }
 
+typedef _Float16 HalfPair __attribute__((ext_vector_type(2)));
+
+__device__ __forceinline__ uint32_t pack_pair(float first, float second) {
+    HalfPair values = {(_Float16)first, (_Float16)second};
+    return __builtin_bit_cast(uint32_t, values);
+}
+
+__device__ __forceinline__ float dot_pair(uint32_t a, uint32_t b, float sum) {
+    return __builtin_amdgcn_fdot2(__builtin_bit_cast(HalfPair, a),
+                                 __builtin_bit_cast(HalfPair, b), sum, false);
+}
+
+extern "C" __global__ void attention_prefill_q8_half(
+    float *partial, Cache cache, const float *q, const float *relative_query, const float *table,
+    const float *sinks, const int *position, int offset, int batch, int split_span) {
+    enum { key_tile = wave, group_size = heads / kv_heads, queries = query_tile * group_size,
+           pairs = head_dim / 2 };
+    int start = *position + offset;
+    int kv_head = blockIdx.x, token0 = blockIdx.y * query_tile;
+    int split = blockIdx.z, lane = threadIdx.x % wave, wave_id = threadIdx.x / wave;
+    int lower = split * split_span;
+    int upper = min(start + min(batch, token0 + query_tile), lower + split_span);
+    int query0 = kv_head * group_size;
+    __shared__ uint32_t tile[pairs * (key_tile + 1)];
+    __shared__ uint32_t query[queries][pairs];
+    __shared__ float probability[queries][key_tile];
+
+    for (int i = threadIdx.x; i < queries * pairs; i += query_tile * wave) {
+        int slot = i / pairs, pair = i % pairs;
+        int token = token0 + slot / group_size;
+        int head = query0 + slot % group_size;
+        const float *row = q + ((size_t)min(token, batch - 1) * heads + head) * head_dim;
+        query[slot][pair] = pack_pair(row[2 * pair], row[2 * pair + 1]);
+    }
+
+    float high[group_size], total[group_size], numerator[group_size][head_dim / wave] = {{0}};
+    #pragma unroll
+    for (int j = 0; j < group_size; ++j) {
+        int slot = wave_id + j * query_tile;
+        int token = token0 + slot / group_size;
+        int head = query0 + slot % group_size;
+        bool include_sink = split == 0 && token < batch;
+        high[j] = include_sink ? sinks[token * heads + head] : -INFINITY;
+        total[j] = include_sink ? 1.f : 0.f;
+    }
+    for (int base = lower; base < upper; base += key_tile) {
+        for (int i = threadIdx.x; i < key_tile * pairs; i += query_tile * wave) {
+            int key = base + i / pairs, pair = i % pairs;
+            const void *row = cache_row(cache, min(key, upper - 1), kv_head);
+            tile[pair * (key_tile + 1) + i / pairs] =
+                pack_pair(cache_value(row, pair * 2, true), cache_value(row, pair * 2 + 1, true));
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < group_size; ++j) {
+            int slot = wave_id + j * query_tile;
+            int token = token0 + slot / group_size;
+            int head = query0 + slot % group_size;
+            int distance = start + token - base - lane;
+            bool valid = token < batch && base + lane < upper && distance >= 0;
+            float score = 0.f;
+            #pragma unroll 8
+            for (int d = 0; d < pairs; ++d)
+                score = dot_pair(query[slot][d], tile[d * (key_tile + 1) + lane], score);
+            score *= 0.08838834764831845f;
+            if (valid && distance < extent) {
+                float rel_score = 0.f;
+                const float *rel = relative_query + (token * heads + head) * relative;
+                const float *weights = table + distance * relative;
+                #pragma unroll
+                for (int d = 0; d < relative; ++d) rel_score = fmaf(rel[d], weights[d], rel_score);
+                score += rel_score;
+            }
+            if (!valid) score = -INFINITY;
+            float peak = fmaxf(high[j], wave_max(score));
+            float carry = isfinite(high[j]) ? expf(high[j] - peak) : 0.f;
+            float p = valid ? expf(score - peak) : 0.f;
+            total[j] = fmaf(total[j], carry, wave_sum(p));
+            high[j] = peak;
+            probability[slot][lane] = p;
+            #pragma unroll
+            for (int d = 0; d < head_dim / wave; ++d) numerator[j][d] *= carry;
+        }
+        __syncthreads();
+        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += query_tile * wave) {
+            int key = base + 2 * (i / head_dim);
+            int d = head_dim + i % head_dim;
+            const void *a = cache_row(cache, min(key, upper - 1), kv_head);
+            const void *b = cache_row(cache, min(key + 1, upper - 1), kv_head);
+            tile[i] = pack_pair(cache_value(a, d, true), cache_value(b, d, true));
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < group_size; ++j) {
+            int slot = wave_id + j * query_tile;
+            #pragma unroll 4
+            for (int key = 0; key < key_tile / 2; ++key) {
+                uint32_t p = pack_pair(probability[slot][2 * key], probability[slot][2 * key + 1]);
+                #pragma unroll
+                for (int d = 0; d < head_dim / wave; ++d)
+                    numerator[j][d] = dot_pair(p, tile[key * head_dim + lane + d * wave], numerator[j][d]);
+            }
+        }
+        __syncthreads();
+    }
+    #pragma unroll
+    for (int j = 0; j < group_size; ++j) {
+        int slot = wave_id + j * query_tile;
+        int token = token0 + slot / group_size;
+        int head = query0 + slot % group_size;
+        if (token >= batch) continue;
+        size_t row = token * heads + head;
+        float *out = partial + (row * gridDim.z + split) * part_size;
+        #pragma unroll
+        for (int d = 0; d < head_dim / wave; ++d) out[d * wave + lane] = numerator[j][d];
+        if (!lane) {
+            out[head_dim] = high[j];
+            out[head_dim + 1] = total[j];
+        }
+    }
+}
+
 extern "C" __global__ void attention_merge(float *output, const float *partial, int splits) {
     int row = blockIdx.x, col = threadIdx.x;
     const float *parts = partial + ((size_t)row) * splits * part_size;
@@ -933,7 +1058,7 @@ extern "C" __global__ void attention_merge_long(float *output, const float *part
 #ifdef INK_ROCBLAS
 extern "C" __global__ void weight_rows(float *scores, float *denom, const float *bias,
                                        const float *sinks, int keys, int queries, int start,
-                                       int first_kv, int oldest, int window) {
+                                       int first_kv, int oldest, int window, __half *probabilities) {
     enum { group = heads / kv_heads };
     int row = blockIdx.x, lane = threadIdx.x, wave_id = lane / wave;
     int token = row % (group * queries) / group;
@@ -966,7 +1091,8 @@ extern "C" __global__ void weight_rows(float *scores, float *denom, const float 
             if (distance < extent) value += distance_bias[distance];
             p = expf(value - high);
         }
-        s[k] = p;
+        if (probabilities) probabilities[(size_t)row * keys + k] = __float2half_rn(p);
+        else s[k] = p;
         sum += p;
     }
     sum = wave_sum(sum);
@@ -979,11 +1105,13 @@ extern "C" __global__ void weight_rows(float *scores, float *denom, const float 
     }
 }
 
-extern "C" __global__ void reorder_q(float *packed, const float *q, int queries, int first_head) {
+extern "C" __global__ void reorder_q(void *packed, const float *q, int queries, int first_head, bool half) {
     enum { group = heads / kv_heads };
     int head = first_head + blockIdx.x, token = blockIdx.y, feature = threadIdx.x;
     int row = head / group * queries * group + token * group + head % group;
-    packed[row * head_dim + feature] = q[(token * heads + head) * head_dim + feature];
+    float value = q[(token * heads + head) * head_dim + feature];
+    if (half) ((__half *)packed)[row * head_dim + feature] = __float2half_rn(value);
+    else ((float *)packed)[row * head_dim + feature] = value;
 }
 
 extern "C" __global__ void reorder_output(float *out, const float *packed, const float *denom, int queries, int first_head) {
