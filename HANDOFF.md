@@ -69,6 +69,7 @@ UD-Q2_K_XL as the regression baseline while developing the fast path.
    attention. Follow cache writes and reads, tile reuse, and workspace
    allocations. Contrast these with InkDNA2's split FP32 BLAS path and
    original InkDNA's Q8_0 baseline.
+   The pinned source trace is in [RedStrata attention](docs/redstrata-attention.md).
    [RedStrata KV deployment notes](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-25-adaptive-global-kv/production.md)
 2. Trace expert projections, routing, staging and admission, and CPU/GPU
    overlap. Inspect the documented speed options and isolate their
@@ -97,7 +98,11 @@ The gfx1030 rocBLAS build passed, and host execution of the scalar and
 octet decoders matched original InkDNA's ggml dequantizers on sampled
 rows from both installed models. On DASLab the maximum absolute error
 for BF16, IQ4_NL and IQ3_S was zero across 294,912, 147,456 and 294,912
-values respectively. HIP reported no ROCm-capable device in that session.
+values respectively. A subsequent RX 6750 XT run passed both GPU quant
+checks. Original InkDNA and InkDNA2 agreed on eight greedy IDs for
+the multilingual prompt with the same DASLab file and FP32 KV. The
+2K DASLab result and first-step logit differences are in
+[the benchmark record](docs/benchmarks.md#daslab-iq3_s-on-the-fp32-path).
 
 On the target GPU, run both quant checks and then compare logits and
 greedy tokens against a compatible reference loading the exact same file.

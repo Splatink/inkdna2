@@ -101,3 +101,40 @@ Save one run per log and use `./tests/check-bench.py PATH` to check window cover
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
 All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. At 9,280 tokens, the optional dense and attention path matched the greedy token with correlation 0.99985 and logit RMSE 0.0678. This run included a forced KV spill at 8,192 positions. A 1,568-token prompt crossing the sliding-window wrap produced bitwise-identical logits with 128-token and 1,568-token microbatches. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+
+## DASLab IQ3_S on the FP32 path
+
+The initial DASLab run used the Radeon RX 6750 XT and HIP 7.15, with
+`INK_ROCBLAS=1`. The GGUF SHA-256 was
+`8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb`.
+The prompt used raw token IDs from the tracked `LICENSE`. Starting
+context was empty, capacity was 65,536, and decode used ordinary
+greedy sampling. RedStrata's published workload uses different IDs,
+different weights, and Q8_0 KV.
+
+| Prompt / decode | Batch | KV | Mean prefill | Mean decode | 32-step decode windows |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 2,048 / 128 | 2,048 | FP32 | 397.34 t/s | 27.32 t/s | 26.94–27.48 t/s |
+
+The full-attention cache reserved 2,240 device and 63,296 mapped-host
+positions per visit. The 2K prompt and its continuation stayed inside
+the device portion. All 10,001 MiB of uploaded weights fit on device.
+This is one trial. [2K run log](results/rdna2-daslab-fp32-2k.txt)
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
+  --prompt-tokens 2048 --batch 2048 --report-every 2048 --decode-report-every 32 -n 128
+```
+
+Both installed models passed GPU quant checks against original
+InkDNA's ggml, with zero sampled scalar or octet decoding error.
+For the 23-token multilingual prompt from `tests/verify-inference.sh`,
+DASLab batch 1 and batch 32 logits agreed to a maximum absolute error
+of 0.0000213. With the same GGUF and prompt IDs, original InkDNA
+(`9bd161a2a0dc7318613f258b376cd02adced8359`, full GPU offload,
+FP32 KV, 4,096 capacity, batch 32) and InkDNA2 agreed on eight
+greedy IDs and shared nine of the first ten logit ranks. Across
+200,058 first-step logits the RMSE was 0.2804 and the maximum
+absolute difference was 0.8629.
