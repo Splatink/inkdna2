@@ -61,10 +61,11 @@ method leave the engine-only speedup unmeasured.
 1. Pin the RedStrata revision and reproduce its ordinary single-token
    decode mode on the local RX 6750 XT, using the local gfx1030 build
    target. Record the build flags, HIP version, GGUF hash, environment
-   options, expert-profile provenance, and runtime arguments. Check
-   whether it accepts the installed UD-Q2_K_XL before choosing a shared
-   GGUF. If another GGUF is needed, verify that both engines support its
-   tensor types and layout before calling the result matched.
+   options, expert-profile provenance, and runtime arguments. Use
+   Tideglass Unbound v3 to reproduce the published result. The installed
+   UD-Q2_K_XL is the InkDNA2 regression baseline. For a same-file
+   comparison, start by checking InkDNA2 support for RedStrata’s
+   documented UD-IQ4_XS, including expert spill.
    [RedStrata build and settings](https://github.com/0FL01/RedStrata#run-inkling-2-mini)
 2. Use identical prompt IDs from empty KV, a matched batch size,
    and an identical fixed continuation with aligned timing boundaries.
@@ -92,3 +93,20 @@ method leave the engine-only speedup unmeasured.
    fixed inputs, then run full-window benchmarks. Document commands,
    prompt length, prior context, batch size, generation length, cache
    precision, and results. Commit each verified milestone.
+
+## Evaluate DASLab IQ3_S
+
+Start with `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (3.50 bpw), the
+largest DASLab variant. It has 10.50 GB of weights excluding the
+0.93 GB BF16 token embedding and the highest task average in the
+publisher's evaluation. Keep the embedding table in host memory and
+extend InkDNA2's row staging to accept BF16 alongside IQ4_XS. Verify the
+remaining tensor types and layout, then compare logits and greedy
+tokens against a compatible reference using the exact same GGUF.
+[DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
+
+Measure 64K KV residency, expert spill, and sustained prefill and decode
+alongside task results. Keep DASLab Q2_K_XL as the lower-VRAM comparison
+if IQ3_S cannot meet the throughput targets. Treat this as a quant
+evaluation alongside the RedStrata investigation. An engine speed
+comparison requires the exact same GGUF on both engines.
