@@ -50,3 +50,34 @@ decode rate counts N−1 timed steps for N emitted IDs. InkDNA2's
 existing local benchmark counts N completed steps. The campaign
 publishes its input hashes and preparation procedure.
 [Replay procedure](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/bench/results/2026-11-27-tideglass-unbound-v3/README.md)
+
+## Expert execution
+
+The same source revision groups compatible single-token Q, gate,
+relative, K, and V projections by matrix format. A grouped launch shares
+Q8_1 input activations where the projection inputs agree. The FFN
+normalization also supplies a Q8_1 activation. The GPU expert path uses
+ID-indexed gate/up and down matvecs, quantizing the intermediate
+activation before down projection. The visit tail can sum cached
+expert outputs alongside the convolution and residual update.
+[Projection and visit tail](https://github.com/0FL01/RedStrata/blob/35c899cb722093fd526797decd03956b8e11d6d9/src/poly/inkling2.cu)
+
+The campaign uses an expert profile seeded by a separate 2K warm-up
+for each model, a 2,048 MiB VRAM reserve, eight host workers, and up to
+64 in-flight expert swaps. Prompt staging can enqueue candidate expert
+uploads before router readback. The staging path copies registered
+expert spans directly from the mapped file and double-buffers pinned
+bounce copies for other spans. For eligible calls, sparse misses can
+execute on host workers while other experts upload. The one-token
+router can send its scores and input to host memory directly from the
+producing kernel. Residency determines where selected experts execute.
+[Expert execution and routing](https://github.com/0FL01/RedStrata/blob/35c899cb722093fd526797decd03956b8e11d6d9/src/poly/engine.cpp)
+
+InkDNA2 already groups tokens by expert for prefill and fuses the
+single-token expert reduction with the convolution tail. It uses FP32
+activations, static placement per phase, and GPU reads or staging for
+mapped expert weights. In the initial 2K DASLab run every weight stayed
+on the GPU. Its growing FP32 KV footprint is a separate constraint
+from expert transfer overlap. The reference's Q4_0-specific projection
+kernels apply to Tideglass weights, while the DASLab expert tensors
+require their own formats.
