@@ -198,3 +198,32 @@ logit vector. Both engines used 4,096 cache capacity and the same
 `tests/verify-inference.sh` also checks bitwise logit equality and
 generated text between staged/adaptive and device placement on the
 installed UD-Q2_K_XL baseline.
+
+## Published RedStrata token workloads
+
+Both DASLab trials at each length replayed the exact published prompt
+and forced continuation IDs. Prefill started from empty 65,536-token
+capacity with batch 2,048. They used the same global Q8_0 and sliding
+FP32 configuration and adaptive placement as the preceding `LICENSE`
+runs. Each trial staged 135 MiB of packed KV with all weights on
+device and made the full global cache resident before decode.
+[Input preparation and replay command](redstrata-attention.md#replay-the-published-token-ids)
+
+| GGUF and engine | Prompt / continuation | Mean prefill, trials (t/s) | Mean decode, trials (t/s) |
+| --- | ---: | ---: | ---: |
+| DASLab, InkDNA2 | 2,048 / 256 | 410.34, 409.77 | 26.48, 26.44 |
+| Tideglass v3, RedStrata | 2,048 / 256 | 781.6, 946.5 | 45.37, 46.24 |
+| DASLab, InkDNA2 | 16,384 / 128 | 392.65, 392.95 | 25.64, 25.65 |
+| Tideglass v3, RedStrata | 16,384 / 128 | 1,028.4, 1,060.4 | 43.91, 44.27 |
+
+InkDNA2's slowest prefill/decode windows across both runs were
+409.77 / 26.31 t/s at 2K and 369.26 / 25.54 t/s at 16K. The
+absolute rates use different GGUFs, sliding KV precision, GPUs and
+decode timing boundaries. The original 64K prompt ID archive was
+unavailable locally.
+[RedStrata measurements](https://github.com/0FL01/RedStrata/blob/80bac602b2fa0c8c9927dbce78d7f2ddf97631b5/bench/results/2026-11-27-tideglass-unbound-v3/measurements.json)
+
+[2K trial 1](results/rdna2-daslab-tideglass-2048-1.txt) ·
+[2K trial 2](results/rdna2-daslab-tideglass-2048-2.txt) ·
+[16K trial 1](results/rdna2-daslab-tideglass-16384-1.txt) ·
+[16K trial 2](results/rdna2-daslab-tideglass-16384-2.txt)

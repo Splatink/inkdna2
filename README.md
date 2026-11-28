@@ -68,6 +68,11 @@ This uses FP32 BLAS for large dense and expert projections and qualifying full a
 
 The quantization check uses the original InkDNA checkout as an optional test oracle. Set `INK_REF` to its built engine directory. The runtime has no dependency on that checkout.
 
+For fixed token workloads, pass `--prompt-ids PATH` and `--decode-ids PATH`
+to `bench`. Both accept comma-separated or whitespace-separated token IDs.
+See the [RedStrata replay recipe](docs/redstrata-attention.md#replay-the-published-token-ids)
+for published workload hashes and commands.
+
 See [engine internals](docs/architecture.md) for model execution, memory placement, and source attribution.
 
 ## License
