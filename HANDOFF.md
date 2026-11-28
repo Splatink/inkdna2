@@ -87,7 +87,9 @@ UD-Q2_K_XL as the regression baseline while developing the fast path.
 
 ## Benchmark InkDNA2 on DASLab IQ3_S
 
-Use `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (3.50 bpw, 11.43 GB total).
+The 3.50 bpw GGUF is installed at
+`~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (11,425,259,648 bytes).
+Select it explicitly with `--model` once compatibility is verified.
 Keep its 0.93 GB BF16 embedding table in host memory and add BF16 row
 staging alongside IQ4_XS. Verify the remaining tensor types and layout,
 then compare IQ3_S logits and greedy tokens against a compatible
