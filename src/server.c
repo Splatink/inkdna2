@@ -25,7 +25,8 @@ typedef struct {
     ApiReply *reply;
     ChatDecode decode;
     int prefilled, generated, limit, token;
-    double start, decode_start, last_write;
+    double start, prefill_end, decode_start, last_write;
+    double prefill_seconds, decode_seconds;
     bool pending_chunk, submit_token;
 } Job;
 
@@ -254,7 +255,7 @@ static void job_start(Server *s, Job *job) {
     job->reply = api_reply_open(job->api, &job->request, ++s->next_id);
     job->decode.pending = g_string_new(nullptr);
     if (s->tui) {
-        tui_rates(s->tui, NAN, NAN);
+        tui_rates(s->tui, NAN, NAN, NAN, NAN);
         tui_status(s->tui, "Prefill", 0, job->request.tokens.count);
     }
     if (job->request.stream) {
@@ -297,13 +298,18 @@ static void prefill(Server *s, Job *job) {
     Tokens tokens = job->request.tokens;
     int count = MIN((int)tokens.count - job->prefilled, s->options.batch);
     bool final = job->prefilled + count == (int)tokens.count;
+    double start = monotonic_seconds();
     engine_submit(s->engine, tokens.data + job->prefilled, count, final ? s->logits : nullptr);
+    double end = monotonic_seconds();
+    job->prefill_seconds += end - start;
     job->prefilled += count;
     if (s->tui) {
-        tui_rates(s->tui, job->prefilled / (monotonic_seconds() - job->start), NAN);
+        tui_rates(s->tui, job->prefilled / (end - job->start), NAN,
+                  job->prefilled / job->prefill_seconds, NAN);
         tui_status(s->tui, "Prefill", job->prefilled, tokens.count);
     }
     if (final) {
+        job->prefill_end = end;
         if (engine_decode_needs_migration(s->engine, job->limit)) {
             if (s->tui)
                 tui_status(s->tui, "Preparing generation", 0, 0);
@@ -314,18 +320,25 @@ static void prefill(Server *s, Job *job) {
 }
 
 static void decode(Server *s, Job *job) {
+    double start = monotonic_seconds();
     if (job->submit_token)
         engine_submit(s->engine, &job->token, 1, s->logits);
     job->token = sample_token(s->logits, engine_vocab(s->engine), job->request.temperature,
                               job->request.top_p, &job->request.seed);
+    double end = monotonic_seconds();
     if (job->token < 0) {
         finish(s, job, false, "Inkling returned nonfinite logits");
         return;
     }
+    if (job->submit_token)
+        job->decode_seconds += end - start;
     ++job->generated;
     if (s->tui) {
-        tui_rates(s->tui, job->prefilled / (job->decode_start - job->start),
-                  job->generated / (monotonic_seconds() - job->decode_start));
+        int steps = job->generated - 1;
+        tui_rates(s->tui, job->prefilled / (job->prefill_end - job->start),
+                  job->generated / (end - job->decode_start),
+                  job->prefilled / job->prefill_seconds,
+                  steps ? steps / job->decode_seconds : NAN);
         tui_status(s->tui, "Decoding", job->generated, job->limit);
     }
     if (tokenizer_stop(s->tokenizer, job->token)) {

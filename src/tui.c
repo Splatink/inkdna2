@@ -15,7 +15,8 @@
 struct Tui {
     SCREEN *screen;
     Telemetry stats;
-    double last_frame, last_sample, prefill, decode;
+    double last_frame, last_sample;
+    double request_prompt, request_generation, inference_prompt, inference_decode;
     char status[128];
     char **listeners;
     size_t listener_count;
@@ -67,7 +68,7 @@ static void render(Tui *tui, bool force) {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
     erase();
-    if (rows < 9 || cols < 24) {
+    if (rows < 10 || cols < 24) {
         mvaddnstr(0, 0, "Enlarge the terminal", cols - 1);
         refresh();
         return;
@@ -77,26 +78,29 @@ static void render(Tui *tui, bool force) {
     percent(gpu, sizeof gpu, tui->stats.gpu);
     memory(ram, sizeof ram, tui->stats.ram_used, tui->stats.ram_total);
     memory(vram, sizeof vram, tui->stats.vram_used, tui->stats.vram_total);
-    rate(prefill, sizeof prefill, tui->prefill);
-    rate(decode, sizeof decode, tui->decode);
-
     attron(A_BOLD);
     mvaddnstr(0, 0, " InkDNA  /  Inkling 2 Mini", cols - 1);
     attroff(A_BOLD);
     mvaddnstr(1, 1, tui->status, cols - 2);
-    snprintf(line, sizeof line, "Prompt %s   |   Generation %s", prefill, decode);
+    rate(prefill, sizeof prefill, tui->request_prompt);
+    rate(decode, sizeof decode, tui->request_generation);
+    snprintf(line, sizeof line, "Request    Prompt %s   Generation %s", prefill, decode);
     mvaddnstr(2, 1, line, cols - 2);
-    snprintf(line, sizeof line, "GPU %s   VRAM %s", gpu, vram);
+    rate(prefill, sizeof prefill, tui->inference_prompt);
+    rate(decode, sizeof decode, tui->inference_decode);
+    snprintf(line, sizeof line, "Inference  Prompt %s   Decode %s", prefill, decode);
     mvaddnstr(3, 1, line, cols - 2);
-    snprintf(line, sizeof line, "CPU %s   RAM  %s", cpu, ram);
+    snprintf(line, sizeof line, "GPU %s   VRAM %s", gpu, vram);
     mvaddnstr(4, 1, line, cols - 2);
+    snprintf(line, sizeof line, "CPU %s   RAM  %s", cpu, ram);
+    mvaddnstr(5, 1, line, cols - 2);
 
     snprintf(line, sizeof line, "Requests completed %llu   |   Queued %u",
              (unsigned long long)tui->served, tui->queued);
-    mvaddnstr(5, 1, line, cols - 2);
-    mvaddnstr(6, 1, "OpenAI /v1  |  Anthropic /v1/messages", cols - 2);
-    for (size_t i = 0; i < tui->listener_count && (int)i + 7 < rows - 1; ++i)
-        mvaddnstr((int)i + 7, 1, tui->listeners[i], cols - 2);
+    mvaddnstr(6, 1, line, cols - 2);
+    mvaddnstr(7, 1, "OpenAI /v1  |  Anthropic /v1/messages", cols - 2);
+    for (size_t i = 0; i < tui->listener_count && (int)i + 8 < rows - 1; ++i)
+        mvaddnstr((int)i + 8, 1, tui->listeners[i], cols - 2);
     mvaddnstr(rows - 1, 1, "Ctrl+C stop server", cols - 2);
     refresh();
 }
@@ -116,7 +120,7 @@ Tui *tui_open(void) {
         fail("Cannot initialize the terminal. Set TERM or run with stdout redirected");
     active = tui;
     tui->stderr_fd = -1;
-    tui->prefill = tui->decode = NAN;
+    tui_rates(tui, NAN, NAN, NAN, NAN);
     fail_cleanup(tui_close);
     if (atexit(tui_close))
         fail("Cannot register terminal cleanup");
@@ -196,9 +200,12 @@ bool tui_download(void *context, const char *phase, uint64_t received, uint64_t 
     return true;
 }
 
-void tui_rates(Tui *tui, double prefill, double decode) {
-    tui->prefill = prefill;
-    tui->decode = decode;
+void tui_rates(Tui *tui, double request_prompt, double request_generation,
+               double inference_prompt, double inference_decode) {
+    tui->request_prompt = request_prompt;
+    tui->request_generation = request_generation;
+    tui->inference_prompt = inference_prompt;
+    tui->inference_decode = inference_decode;
 }
 
 void tui_gpu_ready(Tui *tui) {

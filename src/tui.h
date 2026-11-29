@@ -8,7 +8,8 @@ typedef struct Tui Tui;
 Tui *tui_open(void);
 void tui_close(void);
 void tui_status(Tui *tui, const char *phase, int count, int total);
-void tui_rates(Tui *tui, double prefill, double decode);
+void tui_rates(Tui *tui, double request_prompt, double request_generation,
+               double inference_prompt, double inference_decode);
 void tui_listener(Tui *tui, const char *address);
 void tui_requests(Tui *tui, uint64_t served, unsigned queued);
 void tui_gpu_ready(Tui *tui);

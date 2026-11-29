@@ -102,6 +102,14 @@ INK_PROFILE=1 ./build/inkdna bench --adaptive-kv --blas-prefill --file /usr/shar
 
 Bench mode repeats or truncates an input token stream to the requested prompt length. It times prompt processing from the first submitted batch through the last prompt logits when generation is requested. Decode counts completed model steps, including logits transfer and sampling overhead. Bench mode continues through end-of-generation tokens to measure the requested number of steps. Model load and tokenizer startup are outside both intervals. `--report-every` sets prefill windows, and `--decode-report-every` sets decode windows.
 
+The `serve` dashboard's **Request** rates measure phase elapsed time,
+including streaming waits between inference calls. Its **Inference** rates
+sum time spent in model submissions and decode sampling. These are request
+averages. To compare them with CLI means, match prompt IDs, prior context,
+batch, decode length, KV precision and placement, and sampling settings.
+API requests rebuild their prompt from the supplied conversation and tools
+on each turn. The tuned 64K CLI runs below use a separate launch configuration.
+
 ```sh
 ./build/inkdna bench --prompt-tokens 1024 --batch 1024 -n 64
 ./build/inkdna bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \

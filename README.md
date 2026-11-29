@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. [DASLab GSQ-RCO IQ3_S model](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-**Performance status.** With packed-half global attention and the opt-in FP32 expert changes, DASLab IQ3_S reached all 65,536 positions and averaged 367.32 prompt tokens/s. The run started from empty context and used 65,408 prompt tokens, batch 1,984, 128 forced decode steps, global Q8_0 and sliding FP32 KV. Its slowest prefill window was 289.29 tokens/s against a 500 tokens/s target. Forced decode averaged 25.31 tokens/s with a 25.22 tokens/s minimum window. A separate rocBLAS configuration measured 26.26 tokens/s in its slowest greedy decode window. [Latest benchmark and command](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups) · [Greedy decode run](docs/benchmarks.md#decode-split-size) · [Session handoff](HANDOFF.md)
+**Performance status.** A tuned DASLab IQ3_S CLI benchmark started from empty context and processed 65,408 prompt tokens at batch 1,984 followed by 128 greedy decode steps. With global Q8_0 KV, sliding FP32 KV, packed-half global attention and opt-in rocBLAS expert optimizations, it averaged 382.09 prompt tokens/s and 25.23 decode steps/s. The slowest windows measured 308.14 and 25.12 respectively. The 500 prompt tokens/s target remains open. Default `serve` uses batch 1,024, FP32 KV and native prefill kernels. OpenCode serving throughput has yet to be benchmarked with a matched workload. [64K benchmark and command](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation) · [Session handoff](HANDOFF.md)
 
 ## Run
 
@@ -39,6 +39,14 @@ In a terminal the dashboard shows listening addresses, request activity,
 prefill and generation rates, and CPU, RAM, GPU and VRAM readings.
 With redirected input or output it runs headless and logs startup to stderr.
 Press Ctrl+C to stop the server.
+
+The dashboard shows two averages for the current or most recent request.
+**Request** uses elapsed time for each phase, including event-loop and
+streaming waits between inference calls. Generation counts sampled tokens.
+**Inference** times prompt submissions and single-token decode steps, including
+sampling for those steps. The first output token comes from prompt logits, so
+the inference decode rate appears after the first single-token submission.
+KV migration before decode has its own status and falls outside both rates.
 
 The server listens on IPv4 and IPv6 loopback. At startup it also listens
 on the Tailscale IPv4 and IPv6 addresses assigned to `tailscale0`.
