@@ -13,15 +13,24 @@ find_path(INK_PCRE2_INCLUDE_DIR pcre2.h REQUIRED)
 find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
 find_package(CURL 7.85 REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(INK_SOUP REQUIRED IMPORTED_TARGET libsoup-3.0>=3.2)
+find_path(INK_JSON_INCLUDE_DIR json-c/json.h REQUIRED)
+find_library(INK_JSON_LIBRARY json-c REQUIRED)
 set(CURSES_NEED_WIDE TRUE)
 find_package(Curses REQUIRED)
 
 add_executable(inkdna
+    src/api_reply.c
+    src/api_request.c
+    src/chat_decode.c
     src/common.c
     src/engine.c
     src/gguf.c
     src/main.c
     src/model.c
+    src/sampling.c
+    src/server.c
     src/telemetry.c
     src/tokenizer.c
     src/tui.c
@@ -35,9 +44,10 @@ set_target_properties(inkdna PROPERTIES
 )
 target_compile_definitions(inkdna PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
 target_compile_options(inkdna PRIVATE -Wall -Wextra)
-target_include_directories(inkdna PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}" ${CURSES_INCLUDE_DIRS})
+target_include_directories(inkdna PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}"
+    "${INK_JSON_INCLUDE_DIR}" ${CURSES_INCLUDE_DIRS})
 target_link_libraries(inkdna PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" "${CMAKE_DL_LIBS}"
-    CURL::libcurl OpenSSL::Crypto ${CURSES_LIBRARIES} m)
+    CURL::libcurl OpenSSL::Crypto PkgConfig::INK_SOUP "${INK_JSON_LIBRARY}" ${CURSES_LIBRARIES} m)
 
 set(ink_hip_definitions)
 if(INK_ROCBLAS)

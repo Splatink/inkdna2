@@ -115,6 +115,7 @@ struct Engine {
     const Gguf *model;
     const Tensor *embeddings;
     int capacity, max_batch, vocab, next_pos, n;
+    float *history;
     hipStream_t stream;
     hipModule_t module;
 #ifdef INK_ROCBLAS
@@ -863,14 +864,16 @@ static size_t cache_head_bytes(bool q8) {
     return q8 ? q8_head_bytes : 2 * head_dim * sizeof(float);
 }
 
+enum { history_floats = 48 * 3 * (2 * kv_width + 2 * width) };
+
 static void allocate_sequence(Engine *e, bool require_full, bool q8) {
     enum {
         row_floats = 2 * kv_width,
         histories = 3 * (2 * kv_width + 2 * width),
         full_count = 8
     };
-    float *history = GPU(float, 48 * histories);
-    HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
+    e->history = GPU(float, history_floats);
+    HIP(hipMemset(e->history, 0, history_floats * sizeof(float)));
     int sliding_batch = attention_batch;
 #ifdef INK_ROCBLAS
     if (e->blas)
@@ -881,7 +884,7 @@ static void allocate_sequence(Engine *e, bool require_full, bool q8) {
     float *sliding = GPU(float, (size_t)40 * sliding_capacity * row_floats);
     for (int slot = 0; slot < 48; ++slot) {
         SequenceLayer *s = &e->sequence[slot];
-        s->k_history = history + slot * histories;
+        s->k_history = e->history + slot * histories;
         s->v_history = s->k_history + 3 * kv_width;
         s->attn_history = s->v_history + 3 * kv_width;
         s->ffn_history = s->attn_history + 3 * width;
@@ -1622,17 +1625,21 @@ static void close_blas(Engine *e) {
 }
 #endif
 
+bool engine_decode_needs_migration(const Engine *e, int tokens) {
+    if (!e->adaptive_kv || !e->full_host || tokens <= 0)
+        return false;
+    int limit = e->next_pos + min_i(tokens, e->capacity - e->next_pos);
+    return limit > e->sequence[5].cache.resident;
+}
+
 bool engine_prepare_decode(Engine *e, int tokens) {
 #ifdef INK_ROCBLAS
     if (tokens > 0)
         close_blas(e);
 #endif
-    if (!e->adaptive_kv || !e->full_host || tokens <= 0)
+    if (!engine_decode_needs_migration(e, tokens))
         return false;
     int resident = e->sequence[5].cache.resident;
-    int limit = e->next_pos + min_i(tokens, e->capacity - e->next_pos);
-    if (limit <= resident)
-        return false;
 
     HIP(hipStreamSynchronize(e->stream));
     if (e->decode_graph) {
@@ -1792,6 +1799,15 @@ int engine_position(const Engine *e) {
 }
 int engine_vocab(const Engine *e) {
     return e->vocab;
+}
+
+void engine_reset(Engine *e) {
+    if (!e->next_pos)
+        return;
+    // Attention bounds every read by the current position and overwrites each
+    // KV row before reusing it. The convolution kernels also read prior taps.
+    HIP(hipMemsetAsync(e->history, 0, history_floats * sizeof(float), e->stream));
+    e->next_pos = 0;
 }
 
 static void enqueue(Engine *e, int count, int stride, bool produce_logits) {

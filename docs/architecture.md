@@ -10,6 +10,22 @@ Batched matrix projections share decoded weight octets and activations through L
 
 The optional rocBLAS build uses FP32 GEMMs for large dense projections, grouped experts in large prefill batches, and qualifying slices of full and sliding-window attention. In the expert path, the model router supplies each actual expert and token pair. The engine unpacks the existing quantized weights for an expert group, gathers its activation rows, and scatters the results back to the selected slots. The path uses the same router weights, SiTU, and reductions across experts.
 
+## API serving
+
+The HTTP event loop advances inference by one prefill microbatch or one
+decode token at a time. One request owns the engine at a time. For a new
+sequence the engine resets its position and zeros all convolution histories.
+Attention overwrites cache rows as it goes and uses only positions in the
+current sequence. If adaptive KV migration has reduced the workspace to
+decode size, the server reloads the prefill layout before the next request.
+Server-sent events use bounded chunks and wait for each write before
+advancing inference.
+
+The API encodes conversation history using the model's GGUF chat template
+format, including native tool declarations, calls and results. It decodes
+the model's text, thinking and tool blocks before serializing protocol
+responses. [Inkling 2 Mini tool-use format](https://huggingface.co/blog/inkling2mini)
+
 ## VRAM
 
 A 65,536-token FP32 full-attention cache needs 4 GiB across eight visits. The 40 sliding caches use about 320 MiB for decode, about 330 MiB for native 32-query prefill slices, and about 360 MiB for 128-query rocBLAS slices. The packed weights occupy roughly 8.3 GiB of VRAM after retaining only selected embedding rows on the GPU. Scratch storage, the display driver, and other GPU clients use additional memory.

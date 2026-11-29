@@ -341,7 +341,7 @@ static void encode_piece(const Tokenizer *t, Text input, Tokens *out) {
     free(nodes);
 }
 
-void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
+bool tokenizer_try_encode(Tokenizer *t, Text source, Tokens *out) {
     for (size_t at = 0; at < source.size;) {
         // An offset of zero validates the complete input. Later matches
         // start at already-validated codepoint boundaries.
@@ -349,24 +349,47 @@ void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
         int status =
             pcre2_match(t->regex, (PCRE2_SPTR)source.data, source.size, at, flags, t->match, nullptr);
         if (status < 0)
-            fail("Cannot tokenize UTF-8 at byte %zu (PCRE2 %d)", at, status);
+            return false;
         const PCRE2_SIZE *range = pcre2_get_ovector_pointer(t->match);
         if (range[0] != at || range[1] <= at)
-            fail("Tokenizer stopped at byte %zu", at);
+            return false;
         encode_piece(t, (Text){source.data + at, range[1] - at}, out);
         at = range[1];
     }
+    return true;
+}
+
+void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
+    if (!tokenizer_try_encode(t, source, out))
+        fail("Cannot tokenize prompt as UTF-8");
+}
+
+void tokenizer_control(const Tokenizer *t, const char *name, Tokens *out) {
+    tokens_push(out, special_id(t, name));
+}
+
+const char *tokenizer_effort_value(const char *name) {
+    static const char *names[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
+    static const char *values[] = {"0", "0.1", "0.2", "0.7", "0.9", "0.99", "0.99"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
+        if (!strcmp(name, names[i]))
+            return values[i];
+    return nullptr;
+}
+
+void tokenizer_effort(Tokenizer *t, const char *effort, Tokens *out) {
+    tokenizer_control(t, "<|message_system|>", out);
+    tokenizer_control(t, "<|content_text|>", out);
+    char setting[64];
+    snprintf(setting, sizeof setting, "Thinking effort level: %s", effort);
+    tokenizer_encode(t, (Text){setting, strlen(setting)}, out);
+    tokenizer_control(t, "<|end_message|>", out);
 }
 
 void tokenizer_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) {
     const char *end = "<|end_message|>";
     const char *text = "<|content_text|>";
-    tokens_push(out, special_id(t, "<|message_system|>"));
-    tokens_push(out, special_id(t, text));
-    char setting[64];
-    snprintf(setting, sizeof setting, "Thinking effort level: %s", effort);
-    tokenizer_encode(t, (Text){setting, strlen(setting)}, out);
-    tokens_push(out, special_id(t, end));
+    tokenizer_effort(t, effort, out);
     tokens_push(out, special_id(t, "<|message_user|>"));
     tokens_push(out, special_id(t, text));
     tokenizer_encode(t, prompt, out);

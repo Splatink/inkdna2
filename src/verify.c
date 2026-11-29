@@ -50,6 +50,12 @@ static void probe(const Gguf *model, const char *kernels, const Tokens *tokens, 
             if (i + 1 < generation)
                 engine_submit(engine, &ids[i], 1, logits);
         }
+        if (!adaptive && !record) {
+            engine_reset(engine);
+            prefill(engine, tokens, step, logits);
+            if (memcmp(logits, prompt_logits, vocab * sizeof *logits))
+                fail("Reused engine changed prompt logits after reset");
+        }
         free(logits);
     }
     engine_close(engine);
@@ -127,6 +133,7 @@ void verify_inference(const Gguf *model, const char *kernels) {
            max_diff);
     check_completion(tokenizer, ids);
     puts("Greedy completion matched original InkDNA on DASLab IQ3_S.");
+    puts("Reused engine matched fresh prompt logits after resetting the sequence.");
 
     char record[] = "/tmp/inkdna-experts.XXXXXX";
     int fd = mkstemp(record);

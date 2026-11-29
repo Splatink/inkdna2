@@ -1,5 +1,7 @@
 #include "engine.h"
 #include "model.h"
+#include "sampling.h"
+#include "server.h"
 #include "tokenizer.h"
 #include "tui.h"
 #include "verify.h"
@@ -20,7 +22,7 @@ typedef struct {
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
-    bool explicit_prompt_count, explicit_decode_count;
+    bool explicit_prompt_count, explicit_decode_count, prompt_mode, localhost_only;
     bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, q8_kv;
 } Options;
 
@@ -28,10 +30,12 @@ static void usage(FILE *out) {
     fputs(
         "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
         "Usage: inkdna [serve] [64k|64k-low-scratch|64k-long|64k-fast] [options]\n"
+        "       inkdna prompt [preset] [-p TEXT | --file PATH] [options]\n"
         "       inkdna bench --prompt-tokens COUNT [options]\n"
         "       inkdna tokenize --raw -p TEXT\n"
         "       inkdna test [inference|quant] [--model PATH]\n\n"
-        "  serve                  Open the terminal UI when stdin and stdout are terminals\n"
+        "  serve                  Serve the OpenAI and Anthropic APIs on port 3987 (default)\n"
+        "  --localhost-only       Serve only on IPv4 and IPv6 loopback\n"
         "  -p, --prompt TEXT       Text prompt\n"
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
         "  -n, --generate N       Maximum generated tokens (default 256, bench 128)\n"
@@ -82,15 +86,6 @@ static const char *argument(int argc, char **argv, int *i) {
     return argv[++*i];
 }
 
-static const char *effort_value(const char *name) {
-    static const char *names[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
-    static const char *values[] = {"0", "0.1", "0.2", "0.7", "0.9", "0.99", "0.99"};
-    for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
-        if (!strcmp(name, names[i]))
-            return values[i];
-    fail("Unknown effort level %s", name);
-}
-
 static Options options(int argc, char **argv) {
     Options opt = {
         .model = getenv("INK_MODEL"),
@@ -105,8 +100,12 @@ static Options options(int argc, char **argv) {
         .seed = (unsigned)time(nullptr)
     };
     int i = 1;
-    if (i < argc && !strcmp(argv[i], "serve"))
+    if (i < argc && !strcmp(argv[i], "prompt")) {
+        opt.prompt_mode = true;
         ++i;
+    } else if (i < argc && !strcmp(argv[i], "serve")) {
+        ++i;
+    }
     if (i < argc && !strcmp(argv[i], "64k")) {
         ++i;
     } else if (i < argc && !strcmp(argv[i], "64k-low-scratch")) {
@@ -174,8 +173,13 @@ static Options options(int argc, char **argv) {
             opt.seed = number(VALUE(), 0, INT32_MAX);
         else if (IS("--temperature"))
             opt.temperature = real_number(VALUE());
-        else if (IS("--effort"))
-            opt.effort = effort_value(VALUE());
+        else if (IS("--effort")) {
+            const char *name = VALUE();
+            opt.effort = tokenizer_effort_value(name);
+            if (!opt.effort)
+                fail("Unknown effort level %s", name);
+        } else if (IS("--localhost-only"))
+            opt.localhost_only = true;
         else if (IS("--dump-logits"))
             opt.dump = VALUE();
         else if (IS("--raw"))
@@ -201,6 +205,13 @@ static Options options(int argc, char **argv) {
     }
     if (opt.gpu_kv && opt.adaptive_kv)
         fail("Choose --gpu-kv or --adaptive-kv");
+    bool serving = !opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt_mode;
+    if (serving && (opt.prompt || opt.file || opt.raw || opt.dump || opt.special))
+        fail("Local generation options require the prompt subcommand");
+    if (serving && !opt.generate)
+        fail("The server's default generation limit must be positive");
+    if (!serving && opt.localhost_only)
+        fail("--localhost-only requires serve");
     if (opt.file && opt.prompt)
         fail("Use either --file or --prompt");
     if (!opt.benchmark && (opt.bench_prompt || opt.prompt_ids || opt.decode_ids))
@@ -268,38 +279,6 @@ static Tokens read_ids(const char *path, unsigned vocab) {
     return ids;
 }
 
-static unsigned random_u32(unsigned *rng) {
-    unsigned x = *rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    return *rng = x;
-}
-
-static int sample(float *logits, int vocab, float temp, unsigned *rng) {
-    int best = 0;
-    float peak = logits[0];
-    for (int i = 0; i < vocab; ++i) {
-        float value = logits[i];
-        if (!isfinite(value))
-            fail("Nonfinite logit for token %d", i);
-        if (value > peak) {
-            best = i;
-            peak = value;
-        }
-    }
-    if (temp == 0)
-        return best;
-    double sum = 0;
-    for (int i = 0; i < vocab; ++i)
-        sum += logits[i] = expf((logits[i] - peak) / temp);
-    double point = (random_u32(rng) / 4294967296.0) * sum;
-    for (int i = 0; i < vocab; ++i)
-        if ((point -= logits[i]) < 0)
-            return i;
-    return best;
-}
-
 static void save_logits(const char *path, const float *logits, size_t n) {
     FILE *file = fopen(path, "wb");
     if (!file)
@@ -323,11 +302,9 @@ static Tokens encode_prompt(const Options *opt, Tokenizer *tokenizer, Text promp
 }
 
 static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tokens tokens,
-                       Tokens forced, Tui *tui) {
+                       Tokens forced) {
     if ((size_t)opt.batch > tokens.count)
         opt.batch = tokens.count;
-    if (tui)
-        tui_status(tui, "Loading model weights on GPU", 0, 0);
     Engine *engine = engine_open(model, opt.kernels, opt.context, opt.batch, opt.gpu_kv,
                                  opt.adaptive_kv, opt.blas_prefill, opt.q8_kv, opt.profile,
                                  opt.record_experts);
@@ -335,10 +312,6 @@ static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tok
     float *logits = allocate(vocab, sizeof *logits);
     if (forced.count)
         fprintf(stderr, "Forced decode IDs %zu\n", forced.count);
-    if (tui) {
-        tui_gpu_ready(tui);
-        tui_status(tui, "Prefill", 0, tokens.count);
-    }
     double start = monotonic_seconds(), window_start = start;
     int window = 0;
     bool need_logits = opt.generate || opt.dump;
@@ -358,43 +331,30 @@ static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tok
             window = i;
             window_start = now;
         }
-        if (tui) {
-            tui_rates(tui, i / (monotonic_seconds() - start), NAN);
-            tui_status(tui, "Prefill", i, tokens.count);
-        }
     }
-    double prefill_elapsed = monotonic_seconds() - start;
-    double prefill_rate = tokens.count / prefill_elapsed;
-    if (!tui)
-        report("prefill", 0, tokens.count, prefill_elapsed);
+    report("prefill", 0, tokens.count, monotonic_seconds() - start);
     if (opt.dump)
         save_logits(opt.dump, logits, vocab);
     unsigned rng = opt.seed ? opt.seed : 1;
-    if (tui && opt.generate)
-        tui_status(tui, "Preparing generation", 0, 0);
     double preparation = monotonic_seconds();
-    if (engine_prepare_decode(engine, opt.generate) && !tui)
+    if (engine_prepare_decode(engine, opt.generate))
         fprintf(stderr, "Decode placement setup %.3f s\n", monotonic_seconds() - preparation);
 
-    if (tui && opt.generate)
-        tui_status(tui, "Decoding", 0, opt.generate);
     start = window_start = monotonic_seconds();
     int decoded = 0, emitted = 0;
     int prefill_end = engine_position(engine);
     window = 0;
     while (emitted < opt.generate) {
-        int token = forced.count ? forced.data[emitted] : sample(logits, vocab, opt.temperature, &rng);
+        int token = forced.count ? forced.data[emitted] : sample_token(logits, vocab, opt.temperature, 1, &rng);
+        if (token < 0)
+            fail("Nonfinite logits");
         if (!opt.benchmark) {
             if (tokenizer_stop(tokenizer, token))
                 break;
             Text piece = tokenizer_piece(tokenizer, token, opt.special);
-            if (tui) {
-                tui_output(tui, piece);
-            } else {
-                if (piece.size)
-                    fwrite(piece.data, 1, piece.size, stdout);
-                fflush(stdout);
-            }
+            if (piece.size)
+                fwrite(piece.data, 1, piece.size, stdout);
+            fflush(stdout);
         }
         ++emitted;
         if (engine_position(engine) >= opt.context || (!opt.benchmark && emitted == opt.generate))
@@ -408,49 +368,13 @@ static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tok
             window = decoded;
             window_start = now;
         }
-        if (tui) {
-            tui_rates(tui, prefill_rate, decoded / (monotonic_seconds() - start));
-            tui_status(tui, "Decoding", emitted, opt.generate);
-        }
     }
-    double decode_elapsed = monotonic_seconds() - start;
-    if (tui) {
-        tui_rates(tui, prefill_rate, decoded ? decoded / decode_elapsed : NAN);
-        if (opt.generate)
-            tui_output(tui, (Text){"\n\n", 2});
-        tui_status(tui, "Complete", emitted, opt.generate);
-    } else {
-        if (decoded)
-            report("decode", prefill_end, decoded, decode_elapsed);
-        if (!opt.benchmark && opt.generate)
-            putchar('\n');
-    }
+    if (decoded)
+        report("decode", prefill_end, decoded, monotonic_seconds() - start);
+    if (!opt.benchmark && opt.generate)
+        putchar('\n');
     free(logits);
     engine_close(engine);
-}
-
-static void serve_terminal(Options opt, const Gguf *model, Tokenizer *tokenizer, Tui *tui) {
-    tui_status(tui, "Ready", 0, 0);
-    for (;;) {
-        Text prompt = tui_read_prompt(tui);
-        if (!prompt.data)
-            return;
-        tui_rates(tui, NAN, NAN);
-        tui_status(tui, "Tokenizing prompt", 0, 0);
-        Tokens tokens = encode_prompt(&opt, tokenizer, prompt);
-        if (!tokens.count || tokens.count > (size_t)opt.context) {
-            tui_status(tui, tokens.count ? "Prompt exceeds the context limit" : "Empty prompt", 0, 0);
-        } else {
-            tui_output(tui, (Text){"You > ", 6});
-            tui_output(tui, prompt);
-            tui_output(tui, (Text){"\n\n", 2});
-            if (opt.generate)
-                tui_output(tui, (Text){"Inkling > ", 10});
-            run_tokens(opt, model, tokenizer, tokens, (Tokens){}, tui);
-        }
-        free(tokens.data);
-        free((char *)prompt.data);
-    }
 }
 
 static void run_cli(Options opt, const Gguf *model, Tokenizer *tokenizer) {
@@ -510,7 +434,7 @@ static void run_cli(Options opt, const Gguf *model, Tokenizer *tokenizer) {
         size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
-        run_tokens(opt, model, tokenizer, tokens, forced, nullptr);
+        run_tokens(opt, model, tokenizer, tokens, forced);
     }
     if (owns_prompt)
         free((char *)prompt.data);
@@ -521,8 +445,8 @@ static void run_cli(Options opt, const Gguf *model, Tokenizer *tokenizer) {
 int main(int argc, char **argv) {
     Options opt = options(argc, argv);
     Tui *tui = nullptr;
-    if (!opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt && !opt.file &&
-        isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+    bool serving = !opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt_mode;
+    if (serving && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
         tui = tui_open();
         tui_status(tui, "Checking model", 0, 0);
     }
@@ -540,9 +464,15 @@ int main(int argc, char **argv) {
             verify_inference(&model, opt.kernels);
     } else {
         Tokenizer *tokenizer = tokenizer_open(&model);
-        if (tui)
-            serve_terminal(opt, &model, tokenizer, tui);
-        else
+        if (serving) {
+            ServerOptions config = {.kernels = opt.kernels, .context = opt.context, .batch = opt.batch,
+                                    .effort = opt.effort, .temperature = opt.temperature, .seed = opt.seed,
+                                    .max_tokens = opt.generate, .profile = opt.profile,
+                                    .record_experts = opt.record_experts, .gpu_kv = opt.gpu_kv,
+                                    .adaptive_kv = opt.adaptive_kv, .blas_prefill = opt.blas_prefill,
+                                    .q8_kv = opt.q8_kv, .localhost_only = opt.localhost_only};
+            server_run(&model, tokenizer, tui, config);
+        } else
             run_cli(opt, &model, tokenizer);
         tokenizer_close(tokenizer);
     }

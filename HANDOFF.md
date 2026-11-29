@@ -7,7 +7,7 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-First-run setup and the terminal UI are implemented. The
+First-run setup and the API server dashboard are implemented. The
 [session checkpoint](#session-checkpoint) records the current 64K baseline
 and the remaining prefill target.
 
@@ -26,9 +26,12 @@ The quant verifier requires a built original InkDNA reference checkout
 First-run model setup is implemented in `inkdna`. It reuses the default
 GGUF, fetches the pinned DASLab file when missing, and verifies its
 size and SHA-256 before publication. Local overrides take precedence.
-Run `inkdna` or `inkdna serve` in a terminal for prompt editing,
-streamed completions, phase status and hardware telemetry. The binary
-embeds the HIP kernels and also provides `bench`, `tokenize` and `test`.
+Run `inkdna` or `inkdna serve` for OpenAI and Anthropic clients on port
+3987. The dashboard reports listeners, inference status and hardware
+telemetry. The server binds loopback and any Tailscale IPv4 and IPv6
+addresses present on `tailscale0` at startup. The binary embeds the HIP
+kernels and also provides `prompt`, `bench`, `tokenize` and `test`.
+[API configuration and smoke tests](README.md#use-the-api)
 
 ## Recorded baselines
 
@@ -125,7 +128,7 @@ greedy tokens against a compatible reference loading the exact same file.
 INK_ROCBLAS=1 ./build.sh
 ./build/inkdna test quant
 ./build/inkdna test inference
-./build/inkdna -p 'Explain DNS caching.' -n 1
+./build/inkdna prompt -p 'Explain DNS caching.' -n 1
 ```
 
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)

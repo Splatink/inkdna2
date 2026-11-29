@@ -11,21 +11,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <wchar.h>
-#include <wctype.h>
-
-enum { scrollback = 1024, transcript_top = 5, footer = 2 };
 
 struct Tui {
     SCREEN *screen;
-    WINDOW *transcript;
     Telemetry stats;
     double last_frame, last_sample, prefill, decode;
     char status[128];
-    int stderr_fd, pad_cols, scroll;
+    char **listeners;
+    size_t listener_count;
+    uint64_t served;
+    unsigned queued;
+    int stderr_fd;
     struct sigaction old_interrupt;
     bool owns_interrupt;
-    mbstate_t output_state;
 };
 
 static Tui *active;
@@ -57,7 +55,7 @@ static void rate(char *buf, size_t size, double value) {
         snprintf(buf, size, "—");
 }
 
-static void render(Tui *tui, const wchar_t *input, size_t cursor, bool force) {
+static void render(Tui *tui, bool force) {
     double now = monotonic_seconds();
     if (!force && now - tui->last_frame < 0.08)
         return;
@@ -68,11 +66,8 @@ static void render(Tui *tui, const wchar_t *input, size_t cursor, bool force) {
     }
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
-    if (cols != tui->pad_cols && wresize(tui->transcript, scrollback, cols) == OK)
-        tui->pad_cols = cols;
-
     erase();
-    if (rows < transcript_top + footer + 1 || cols < 24) {
+    if (rows < 9 || cols < 24) {
         mvaddnstr(0, 0, "Enlarge the terminal", cols - 1);
         refresh();
         return;
@@ -96,51 +91,14 @@ static void render(Tui *tui, const wchar_t *input, size_t cursor, bool force) {
     snprintf(line, sizeof line, "CPU %s   RAM  %s", cpu, ram);
     mvaddnstr(4, 1, line, cols - 2);
 
-    int view_rows = rows - transcript_top - footer;
-    if (view_rows > scrollback)
-        view_rows = scrollback;
-    int bottom = getcury(tui->transcript);
-    int max_top = bottom >= view_rows ? bottom - view_rows + 1 : 0;
-    if (tui->scroll > max_top)
-        tui->scroll = max_top;
-    int top = max_top - tui->scroll;
-    if (input) {
-        const char label[] = "Prompt > ";
-        int prompt_col = sizeof label - 1;
-        attron(A_BOLD);
-        mvaddstr(rows - 2, 0, label);
-        attroff(A_BOLD);
-        int cursor_cells = 0;
-        size_t first = cursor;
-        while (first > 0) {
-            int width = wcwidth(input[first - 1]);
-            if (width > 0 && cursor_cells + width >= cols - prompt_col)
-                break;
-            cursor_cells += width > 0 ? width : 0;
-            --first;
-        }
-        int cells = 0, shown = 0;
-        while (input[first + shown]) {
-            int width = wcwidth(input[first + shown]);
-            cells += width > 0 ? width : 0;
-            if (cells >= cols - prompt_col)
-                break;
-            ++shown;
-        }
-        addnwstr(input + first, shown);
-        mvaddnstr(rows - 1, 0, " Enter submit  ·  PgUp/PgDn scroll  ·  Ctrl+D quit", cols - 1);
-        move(rows - 2, prompt_col + cursor_cells);
-    } else {
-        mvaddnstr(rows - 1, 0, " Ctrl+C cancel", cols - 1);
-    }
-    curs_set(input ? 1 : 0);
-    wnoutrefresh(stdscr);
-    touchwin(tui->transcript);
-    pnoutrefresh(tui->transcript, top, 0, transcript_top, 0, transcript_top + view_rows - 1,
-                 (cols < tui->pad_cols ? cols : tui->pad_cols) - 1);
-    if (input)
-        setsyx(rows - 2, getcurx(stdscr));
-    doupdate();
+    snprintf(line, sizeof line, "Requests completed %llu   |   Queued %u",
+             (unsigned long long)tui->served, tui->queued);
+    mvaddnstr(5, 1, line, cols - 2);
+    mvaddnstr(6, 1, "OpenAI /v1  |  Anthropic /v1/messages", cols - 2);
+    for (size_t i = 0; i < tui->listener_count && (int)i + 7 < rows - 1; ++i)
+        mvaddnstr((int)i + 7, 1, tui->listeners[i], cols - 2);
+    mvaddnstr(rows - 1, 1, "Ctrl+C stop server", cols - 2);
+    refresh();
 }
 
 static void exit_if_interrupted(void) {
@@ -155,7 +113,7 @@ Tui *tui_open(void) {
     Tui *tui = allocate(1, sizeof *tui);
     tui->screen = newterm(nullptr, stdout, stdin);
     if (!tui->screen)
-        fail("Cannot initialize the terminal. Set TERM or pass --prompt or --file");
+        fail("Cannot initialize the terminal. Set TERM or run with stdout redirected");
     active = tui;
     tui->stderr_fd = -1;
     tui->prefill = tui->decode = NAN;
@@ -168,13 +126,6 @@ Tui *tui_open(void) {
     keypad(stdscr, true);
     curs_set(0);
     leaveok(stdscr, true);
-    tui->pad_cols = getmaxx(stdscr);
-    tui->transcript = newpad(scrollback, tui->pad_cols);
-    if (!tui->transcript)
-        fail("Cannot allocate terminal scrollback");
-    leaveok(tui->transcript, true);
-    scrollok(tui->transcript, true);
-
     struct sigaction action = {.sa_handler = interrupt};
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, &tui->old_interrupt))
@@ -199,14 +150,15 @@ void tui_close(void) {
     fail_cleanup(nullptr);
     if (tui->owns_interrupt)
         sigaction(SIGINT, &tui->old_interrupt, nullptr);
-    if (tui->transcript)
-        delwin(tui->transcript);
     endwin();
     delscreen(tui->screen);
     if (tui->stderr_fd >= 0) {
         dup2(tui->stderr_fd, STDERR_FILENO);
         close(tui->stderr_fd);
     }
+    for (size_t i = 0; i < tui->listener_count; ++i)
+        free(tui->listeners[i]);
+    free(tui->listeners);
     free(tui);
 }
 
@@ -224,7 +176,7 @@ void tui_status(Tui *tui, const char *phase, int count, int total) {
     else
         snprintf(tui->status, sizeof tui->status, "%s", phase);
     poll_resize();
-    render(tui, nullptr, 0, changed);
+    render(tui, changed);
 }
 
 bool tui_download(void *context, const char *phase, uint64_t received, uint64_t total) {
@@ -239,7 +191,7 @@ bool tui_download(void *context, const char *phase, uint64_t received, uint64_t 
         snprintf(tui->status, sizeof tui->status, "%s", phase);
     if (changed || monotonic_seconds() - tui->last_frame >= 0.08) {
         poll_resize();
-        render(tui, nullptr, 0, changed);
+        render(tui, changed);
     }
     return true;
 }
@@ -258,115 +210,21 @@ void tui_gpu_ready(Tui *tui) {
     tui->last_sample = 0;
 }
 
-void tui_output(Tui *tui, Text text) {
-    tui->scroll = 0;
-    for (size_t i = 0; i < text.size;) {
-        bool pending = !mbsinit(&tui->output_state);
-        wchar_t ch;
-        size_t size = mbrtowc(&ch, text.data + i, 1, &tui->output_state);
-        if (size == (size_t)-2) {
-            ++i;
-            continue;
-        }
-        if (size == (size_t)-1) {
-            tui->output_state = (mbstate_t){};
-            // Retry the byte if it interrupted an incomplete character.
-            if (!pending)
-                ++i;
-            ch = L'\uFFFD';
-        } else {
-            ++i;
-        }
-        if (iswprint(ch) || ch == L'\n' || ch == L'\t')
-            waddnwstr(tui->transcript, &ch, 1);
-    }
+void tui_listener(Tui *tui, const char *address) {
+    size_t count = tui->listener_count + 1;
+    char **listeners = realloc(tui->listeners, count * sizeof *listeners);
+    if (!listeners)
+        fail("Cannot allocate listener display");
+    tui->listeners = listeners;
+    listeners[tui->listener_count] = strdup(address);
+    if (!listeners[tui->listener_count])
+        fail("Cannot copy listener address");
+    tui->listener_count = count;
 }
 
-Text tui_read_prompt(Tui *tui) {
-    size_t length = 0, cursor = 0, capacity = 256;
-    wchar_t *input = allocate(capacity, sizeof *input);
-    wtimeout(stdscr, 200);
-    bool changed = true;
-    for (;;) {
-        exit_if_interrupted();
-        render(tui, input, cursor, changed);
-        wint_t key;
-        int kind = get_wch(&key);
-        changed = kind != ERR;
-        if (kind == KEY_CODE_YES) {
-            int page = getmaxy(stdscr) - transcript_top - footer;
-            switch (key) {
-            case KEY_LEFT:
-                if (cursor)
-                    --cursor;
-                break;
-            case KEY_RIGHT:
-                if (cursor < length)
-                    ++cursor;
-                break;
-            case KEY_HOME:
-                cursor = 0;
-                break;
-            case KEY_END:
-                cursor = length;
-                break;
-            case KEY_BACKSPACE:
-                key = 127;
-                kind = OK;
-                break;
-            case KEY_DC:
-                if (cursor < length) {
-                    memmove(input + cursor, input + cursor + 1, (length - cursor) * sizeof *input);
-                    --length;
-                }
-                break;
-            case KEY_PPAGE:
-                if (page > 0)
-                    tui->scroll += page;
-                break;
-            case KEY_NPAGE:
-                tui->scroll = tui->scroll > page && page > 0 ? tui->scroll - page : 0;
-                break;
-            case KEY_ENTER:
-                key = '\n';
-                kind = OK;
-                break;
-            }
-        }
-        if (kind != OK)
-            continue;
-        if (key == 4) {
-            free(input);
-            return (Text){};
-        }
-        if ((key == '\n' || key == '\r') && length)
-            break;
-        if (key == 21) {
-            length = cursor = 0;
-            input[0] = L'\0';
-        } else if (key == 127 || key == '\b') {
-            if (cursor) {
-                memmove(input + cursor - 1, input + cursor, (length - cursor + 1) * sizeof *input);
-                --cursor;
-                --length;
-            }
-        } else if (iswprint(key)) {
-            if (length + 1 == capacity) {
-                capacity *= 2;
-                wchar_t *more = realloc(input, capacity * sizeof *input);
-                if (!more)
-                    fail("Cannot grow terminal prompt");
-                input = more;
-            }
-            memmove(input + cursor + 1, input + cursor, (length - cursor + 1) * sizeof *input);
-            input[cursor++] = key;
-            ++length;
-        }
-    }
-    char *utf8 = allocate(length * MB_CUR_MAX + 1, 1);
-    size_t bytes = wcstombs(utf8, input, length * MB_CUR_MAX + 1);
-    free(input);
-    if (bytes == (size_t)-1)
-        fail("Cannot encode the terminal prompt");
-    return (Text){utf8, bytes};
+void tui_requests(Tui *tui, uint64_t served, unsigned queued) {
+    tui->served = served;
+    tui->queued = queued;
+    poll_resize();
+    render(tui, false);
 }

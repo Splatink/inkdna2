@@ -6,14 +6,12 @@ An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750
 
 ## Run
 
-Install CMake 3.21 or newer, Ninja, a C23 compiler with `#embed` and the C23 standard headers, the HIP compiler and AMD runtime, and development headers for PCRE2, libcurl 7.85 or newer, OpenSSL, and wide-character ncurses. The tested host compiler is GCC 15.3. Build and start generation:
+Install CMake 3.21 or newer, Ninja, pkg-config, a C23 compiler with `#embed` and the C23 standard headers, the HIP compiler and AMD runtime, and development headers for PCRE2, libcurl 7.85 or newer, OpenSSL, wide-character ncurses, libsoup 3.2 or newer, and json-c. The tested host compiler is GCC 15.3. On Ubuntu the API development packages are `libsoup-3.0-dev` and `libjson-c-dev`.
 
 ```sh
 ./build.sh
-./build/inkdna serve
-./build/inkdna 64k -p 'Write a minimal HTML page with the title Hello.'
-./build/inkdna 64k-low-scratch --file prompt.txt -n 128
-./build/inkdna 64k-long --file large-prompt.txt -n 128
+./build/inkdna
+./build/inkdna serve 64k-long --q8-kv
 ```
 
 `build.sh` configures and builds with CMake and Ninja. You can also invoke them directly:
@@ -34,16 +32,67 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 
 InkDNA looks for `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` and downloads the 10.64 GiB DASLab model from Hugging Face if the file is missing. It reports progress, verifies the byte count and SHA-256, and installs the verified file atomically. An interrupted transfer starts over on the next attempt. Use `--model PATH` or `INK_MODEL` to select a local file directly. [Pinned DASLab model revision](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/fd4373458329aca8f2e34bf05249c010fc5ccd19)
 
-Run `inkdna` or `inkdna serve` in a terminal to open the TUI. It shows
-model setup, prefill and generation status, separate prompt and
-generation rates, and system CPU, RAM, GPU and VRAM readings. Press
-Enter to submit, Page Up or Page Down to scroll through output, and
-Ctrl+D at the prompt to quit. Ctrl+C cancels active work. Each prompt
-starts with fresh model context.
+## Use the API
 
-Run `./build/inkdna --help` for the full CLI. Pass `--prompt` or
-`--file` for plain output on stdout, or `--file -` to read from stdin.
-Use `--raw` for base completion and `--temperature 0` for greedy generation.
+`inkdna` and `inkdna serve` start the same server on port **3987**.
+In a terminal the dashboard shows listening addresses, request activity,
+prefill and generation rates, and CPU, RAM, GPU and VRAM readings.
+With redirected input or output it runs headless and logs startup to stderr.
+Press Ctrl+C to stop the server.
+
+The server listens on IPv4 and IPv6 loopback. At startup it also listens
+on the Tailscale IPv4 and IPv6 addresses assigned to `tailscale0`.
+Use `--localhost-only` to restrict the server to loopback. Set
+`INK_API_KEY` to require `Authorization: Bearer …` or `x-api-key`.
+With an unset key, clients that can reach the listener can use the API.
+
+| Client | Base URL | Model |
+| --- | --- | --- |
+| OpenAI | `http://127.0.0.1:3987/v1` | `inkling-2-mini` |
+| Anthropic | `http://127.0.0.1:3987` | `inkling-2-mini` |
+
+OpenAI clients can use `POST /v1/chat/completions` or
+`POST /v1/responses`. Anthropic clients can use `POST /v1/messages` and
+`POST /v1/messages/count_tokens`. `GET /v1/models` and
+`GET /v1/models/inkling-2-mini` return Anthropic model metadata when
+`anthropic-version` is present. `GET /health` reports readiness.
+Use the matching Tailscale address as the host when connecting remotely.
+[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)
+
+```sh
+curl http://127.0.0.1:3987/v1/models
+curl -N http://127.0.0.1:3987/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"Explain DNS caching."}],"stream":true}'
+curl -N http://127.0.0.1:3987/v1/messages \
+  -H 'Content-Type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"inkling-2-mini","max_tokens":256,"messages":[{"role":"user","content":"Explain DNS caching."}],"stream":true}'
+```
+
+Each request supplies its full text and tool history. For Responses, send
+`store: false` and replay prior output items in `input`. All three generation
+endpoints return JSON by default and use server-sent events with
+`stream: true`. Clients execute their function tools and send back the
+results. The API supports automatic function selection and `tool_choice: none`.
+It serves text and client-side functions. Hosted tools, multimodal inputs,
+response storage, and schema-constrained decoding are outside its current
+scope. Chat Completions includes Inkling's thinking in `reasoning_content`.
+Messages and Responses return visible text and tool calls.
+
+The engine runs one inference request at a time and queues up to eight
+more. Each request starts with fresh context. Run the HTTP smoke test
+against a running server with `python3 tests/test-api.py`.
+
+## Test a local prompt
+
+Use `inkdna prompt` for plain output on stdout and `--file -` to read
+from stdin. Use `--raw` for base completion and `--temperature 0` for
+greedy generation. Run `./build/inkdna --help` for all options.
+
+```sh
+./build/inkdna prompt 64k -p 'Write a minimal HTML page with the title Hello.'
+./build/inkdna prompt 64k-low-scratch --file prompt.txt -n 128
+```
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 
@@ -76,7 +125,7 @@ With rocBLAS development files and the applicable RDNA2 kernel library installed
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./build/inkdna 64k-fast --file large-prompt.txt -n 128
+./build/inkdna prompt 64k-fast --file large-prompt.txt -n 128
 ```
 
 This uses FP32 BLAS for large dense and expert projections and qualifying full and sliding-window attention slices. The custom kernels handle smaller workloads and generation.
