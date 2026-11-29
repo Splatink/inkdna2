@@ -596,3 +596,98 @@ another 23%. Padding accounts for about 14–16% of submitted rows
 in these windows. The total includes expert reduction and
 convolution outside the four individually timed stages.
 [Full expert-stage profile](results/rdna2-daslab-q8-expert-stages-64k.txt)
+
+### Transposed expert weights and compact GEMM groups
+
+`INK_EXPERT_TRANSPOSE=1` makes the expert unpack kernel write
+column-major FP32 tiles so rocBLAS can use a non-transposed weight
+operand. `INK_EXPERT_COMPACT=1` partitions the sorted routed experts
+into groups of up to four. The partition balances padded rows against
+the cost of additional launches. Both options use the existing FP32
+workspace with rocBLAS and apply to eligible batches of at least 512
+tokens. The same router supplies the expert IDs and their weights.
+
+The short DASLab trials used the first 3,968 raw `LICENSE` IDs, empty
+initial context, batch 1,984, 65,536 capacity, global Q8_0 and sliding
+FP32 KV, and no decode. All kept 10,001 MiB of weights in VRAM and
+started with 275 device positions, 65,261 mapped positions and a
+shared 135 MiB staging buffer.
+
+| Expert path | Mean prefill, trials | Prefill windows |
+| --- | ---: | ---: |
+| Original rocBLAS layout and grouping | 409.20, 408.24 t/s | 405.21–412.30 t/s |
+| Transposed layout and compact groups | 487.57, 488.09 t/s | 483.42–492.81 t/s |
+
+The two combined runs averaged 19.4% higher throughput than the two
+controls. A separate profile of the first window showed that expert
+unpack fell from 0.733 to 0.462 s and GEMM from 2.317 to 1.797 s.
+Expert rows submitted fell from 1,820,160 to 1,598,688 for the same
+1,523,712 valid rows. Total expert time fell from 3.242 to 2.449 s.
+[Control 1](results/rdna2-daslab-expert-control1-3968.txt) ·
+[Control 2](results/rdna2-daslab-expert-control2-3968.txt) ·
+[Combined 1](results/rdna2-daslab-expert-candidate1-3968.txt) ·
+[Combined 2](results/rdna2-daslab-expert-candidate2-3968.txt) ·
+[Combined profile](results/rdna2-daslab-expert-detailed-3968.txt)
+
+All four unprofiled short trials chose greedy ID 220. The other
+three shared nine top-ten IDs with the first control. The combined
+trials had prompt-logit RMSE 0.2361 and 0.1841 against that control.
+The second control had RMSE 0.2718 against the first.
+
+Original InkDNA at `9bd161a2a0dc7318613f258b376cd02adced8359`
+used the same prompt IDs and GGUFs, full GPU offload, 8,192
+capacity, batch 256, flash attention and Q8_0 for both caches.
+For the 3,968-token DASLab prompt, it selected greedy ID 220 and
+shared nine top-ten IDs with each combined trial. The first control
+and the two combined trials had RMSE 0.3138, 0.2998 and 0.2445
+against original InkDNA respectively.
+
+The Unsloth UD-Q2_K_XL check used the 1,200-token multilingual
+prompt above. InkDNA2 used 4,096 capacity, batch 512, global Q8_0
+and sliding FP32 KV with an eight-position device prefix. The
+control and combined path matched the text of eight greedy outputs
+from original InkDNA. The prompt-logit RMSE against original
+InkDNA was 0.2401 for the control and 0.2444 for the combined
+path. The two InkDNA2 paths had prompt-logit RMSE 0.1065 and
+aggregate expert count distance 1.066% against each other. The
+standard inference suite and both GGUF quantization checks passed.
+
+Reproduce the early windows with both experiment flags unset for
+the controls and set for the combined path.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+for name in control1 combined1 control2 combined2; do
+  unset INK_EXPERT_TRANSPOSE INK_EXPERT_COMPACT
+  case "$name" in
+    combined*) export INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 ;;
+  esac
+  INK_KV_DEVICE_TOKENS=275 INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
+    ./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+    --file LICENSE --context 65536 --prompt-tokens 3968 --batch 1984 \
+    --report-every 1984 -n 0 --dump-logits "/tmp/inkdna2-experts-$name.logits" \
+    --record-experts "/tmp/inkdna2-experts-$name.experts" \
+    > "/tmp/inkdna2-experts-$name.log" 2>&1
+done
+unset INK_EXPERT_TRANSPOSE INK_EXPERT_COMPACT
+```
+
+For the 64K trial, set both options and use the fixed-ID command
+in [the query-tile comparison](#wider-packed-half-query-tiles-and-linear-cache-reads)
+with the current build. The same 65,408 prompt IDs and 128 forced
+decode IDs started from empty context. Batch size, cache precision,
+placement, and weight residency matched the earlier sixteen-query run.
+
+| Expert path | Mean prefill | Slowest prefill window | Mean forced decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| Original layout and grouping | 321.35 t/s | 259.18 t/s | 25.23 t/s | 25.16 t/s |
+| Transposed layout and compact groups | 367.32 t/s | 289.29 t/s | 25.31 t/s | 25.22 t/s |
+
+Mean prefill rose 14.3% and the slowest window rose 11.6%. The
+combined trial reached 65,536 positions and passed the sustained
+decode target on the forced IDs. Prefill still fell below 500 t/s.
+Both builds selected greedy ID 155452 before forced decode. Across
+the prompt logits, RMSE was 0.4934 and nine top-ten IDs matched.
+The normalized aggregate expert count distance was 0.258%.
+[Combined 64K run](results/rdna2-daslab-expert-transpose-compact-64k.txt)

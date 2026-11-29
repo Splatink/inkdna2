@@ -151,11 +151,22 @@ other GPU workloads running.
 
 ## Session checkpoint
 
+With `INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1` and the
+sixteen-query packed-half configuration below, the matched DASLab
+64K workload reached 367.32 t/s mean prefill and 289.29 t/s in
+its slowest prefill window. All 65,536 positions were used. Forced
+decode averaged 25.31 t/s, with a 25.22 t/s minimum window. On
+the first 3,968 prompt tokens, two trials averaged 487.57 and
+488.09 t/s. The matched control trials measured 409.20 and
+408.24 t/s. Among the timed expert stages, GEMM remains the
+largest, at 1.797 s in the first 1,984-token window.
+[Expert prefill benchmark](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
+
 The packed-half global prefill path now uses 16 query positions per
-workgroup and linear Q8_0 cache addressing. On the matched DASLab
-`LICENSE` run from empty context with batch 1,984, 65,408 prompt IDs,
-128 forced decode IDs, global Q8_0 and sliding FP32 KV, it reached
-65,536 positions. Mean prefill and its slowest window were 321.35
+workgroup and linear Q8_0 cache addressing. Before the expert changes,
+the DASLab `LICENSE` run started from empty context with batch 1,984,
+65,408 prompt IDs, 128 forced decode IDs, global Q8_0 and sliding FP32 KV.
+It reached 65,536 positions. Mean prefill and its slowest window were 321.35
 and 259.18 tokens/s. Mean forced decode and its slowest window were
 25.23 and 25.16 tokens/s. The 500-token/s prefill gate remains open.
 [Matched runs and verification](docs/benchmarks.md#wider-packed-half-query-tiles-and-linear-cache-reads)

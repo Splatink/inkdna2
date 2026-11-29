@@ -433,8 +433,32 @@ __device__ __forceinline__ void unpack_matrix(int type, Matrix m, float *out, co
         decode_octet(type, packed, i, result + i);
 }
 
+// Decode each quantized row in octets, then store columns of the
+// expanded tile contiguously for rocBLAS's non-transposed operand.
+__device__ __forceinline__ void unpack_matrix_transpose(int type, Matrix m, float *out, const int *order) {
+    enum { tile = expert_unpack_tile, lanes_per_row = tile / 8 };
+    int first_row = blockIdx.x * tile, first_col = blockIdx.z * tile;
+    int expert_slot = blockIdx.y, expert = order[expert_slot];
+    int lane = threadIdx.x;
+    int row = lane / lanes_per_row, column = (lane % lanes_per_row) * 8;
+    __shared__ float expanded[tile][tile + 1];
+    float decoded[8];
+    decode_octet(type, matrix_row(m, expert, first_row + row, 0), first_col + column, decoded);
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) expanded[row][column + i] = decoded[i];
+    __syncthreads();
+    float *result = out + (size_t)expert_slot * m.rows * m.cols;
+    for (int i = lane; i < tile * tile; i += expert_unpack_threads) {
+        int r = i % tile, c = i / tile;
+        result[(size_t)(first_col + c) * m.rows + first_row + r] = expanded[r][c];
+    }
+}
+
 #define UNPACK(T) \
-extern "C" __global__ void unpack_##T(Matrix m, float *out, const int *order) { unpack_matrix(T, m, out, order); }
+extern "C" __global__ void unpack_##T(Matrix m, float *out, const int *order) { unpack_matrix(T, m, out, order); } \
+extern "C" __global__ void unpack_transpose_##T(Matrix m, float *out, const int *order) { \
+    unpack_matrix_transpose(T, m, out, order); \
+}
 UNPACK(8)
 UNPACK(12)
 UNPACK(13)

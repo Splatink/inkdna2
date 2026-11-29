@@ -19,7 +19,8 @@ enum {
 };
 enum {
     profile_marks = 400, attention_batch = 32, blas_attention_batch = 128, dense_unpack_limit = 3072 * 2304,
-    blas_expert_group = 4, blas_expert_tile = 1024, blas_expert_min_batch = 512
+    blas_expert_group = 4, blas_expert_tile = 1024, blas_expert_min_batch = 512,
+    blas_expert_alignment = 8, blas_expert_launch_rows = 64
 };
 typedef struct {
     hipEvent_t event;
@@ -65,13 +66,14 @@ struct Engine {
     hipModule_t module;
 #ifdef INK_ROCBLAS
     rocblas_handle blas;
-    hipFunction_t unpack[43];
-    bool expand_q8_once, blas_attention_f16;
+    hipFunction_t unpack[43], unpack_transpose[43];
+    bool expand_q8_once, blas_attention_f16, expert_transpose, compact_experts;
     float *dequant, *blas_query, *blas_result, *blas_denominator;
     hipFunction_t blas_pack, blas_weight, blas_unpack, blas_gather, blas_scatter;
     float *blas_inputs, *blas_outputs;
     size_t blas_unpack_values;
     int *blas_counts, *blas_order, *blas_order_gpu, blas_experts;
+    int blas_group_size[experts];
 #endif
     unsigned *expert_usage;
     const char *record_experts, *expert_profile;
@@ -227,6 +229,10 @@ static void prepare_kernels(Engine *e, const char *path) {
             char name[32];
             snprintf(name, sizeof name, "unpack_%d", types[i]);
             get_kernel(e, &e->unpack[types[i]], name);
+            if (e->expert_transpose) {
+                snprintf(name, sizeof name, "unpack_transpose_%d", types[i]);
+                get_kernel(e, &e->unpack_transpose[types[i]], name);
+            }
         }
     }
 #endif
@@ -246,20 +252,28 @@ static void project_experts_blas(Engine *e, Matrix m, const float *in, float *ou
     const int *counts = e->counts, *pairs = e->pairs;
     int out_width = m.fused_situ ? inner : m.rows;
     Profile *profile = e->profile && e->profile->detail_experts ? e->profile : nullptr;
-    for (int at = 0; at < e->blas_experts; at += blas_expert_group) {
-        int group = min_i(blas_expert_group, e->blas_experts - at);
+    const int tile = expert_unpack_tile;
+    bool transpose = e->expert_transpose && m.rows % tile == 0 && m.cols % tile == 0;
+    rocblas_operation weight_op = transpose ? rocblas_operation_none : rocblas_operation_transpose;
+    int weight_ld = transpose ? m.rows : m.cols;
+    for (int at = 0, group; at < e->blas_experts; at += group) {
+        group = e->compact_experts ? e->blas_group_size[at] : min_i(blas_expert_group, e->blas_experts - at);
         const int *order = e->blas_order_gpu + at;
         int population = e->blas_counts[e->blas_order[at]];
         void *unpack[] = {&m, &e->dequant, &order};
-        launch(e, e->unpack[m.type], "unpack experts", m.rows, group, 1, 128, 1, unpack);
+        if (transpose)
+            launch(e, e->unpack_transpose[m.type], "unpack transposed experts", m.rows / tile, group,
+                   m.cols / tile, expert_unpack_threads, 1, unpack);
+        else
+            launch(e, e->unpack[m.type], "unpack experts", m.rows, group, 1, 128, 1, unpack);
         if (profile) mark(e, PROFILE_EXPERT_UNPACK);
         for (int first = 0; first < population; first += blas_expert_tile) {
-            int n = GRID(min_i(blas_expert_tile, population - first), 8) * 8;
+            int n = GRID(min_i(blas_expert_tile, population - first), blas_expert_alignment) * blas_expert_alignment;
             void *gather[] = {&e->blas_inputs, &in, &order, &counts, &pairs, &batch, &n, &m.cols, &stride, &first};
             launch(e, e->blas_gather, "gather experts", GRID(m.cols, 128), n, group, 128, 1, gather);
             if (profile) mark(e, PROFILE_EXPERT_GATHER);
-            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-                 m.rows, n, m.cols, &one, e->dequant, m.cols, (rocblas_stride)m.rows * m.cols,
+            BLAS(rocblas_sgemm_strided_batched(e->blas, weight_op, rocblas_operation_none,
+                 m.rows, n, m.cols, &one, e->dequant, weight_ld, (rocblas_stride)m.rows * m.cols,
                  e->blas_inputs, m.cols, (rocblas_stride)n * m.cols, &zero,
                  e->blas_outputs, m.rows, (rocblas_stride)n * m.rows, group));
             if (profile) mark(e, PROFILE_EXPERT_GEMM);
@@ -277,6 +291,30 @@ static void project_experts_blas(Engine *e, Matrix m, const float *in, float *ou
     }
 }
 
+static void plan_expert_groups(Engine *e) {
+    int cost[experts + 1];
+    cost[e->blas_experts] = 0;
+    // Populations are descending, so the first expert sets the GEMM
+    // width for every member. Price each launch in equivalent rows.
+    for (int at = e->blas_experts - 1; at >= 0; --at) {
+        int population = e->blas_counts[e->blas_order[at]];
+        int rows = GRID(population, blas_expert_alignment) * blas_expert_alignment;
+        int launches = GRID(population, blas_expert_tile) * blas_expert_launch_rows;
+        int limit = min_i(blas_expert_group, e->blas_experts - at);
+        int best = rows + launches + cost[at + 1];
+        int size = 1;
+        for (int group = 2; group <= limit; ++group) {
+            int candidate = group * rows + launches + cost[at + group];
+            if (candidate <= best) {
+                best = candidate;
+                size = group;
+            }
+        }
+        cost[at] = best;
+        e->blas_group_size[at] = size;
+    }
+}
+
 static void prepare_expert_blas(Engine *e) {
     HIP(hipMemcpyAsync(e->blas_counts, e->counts, experts * sizeof(int), hipMemcpyDeviceToHost, e->stream));
     HIP(hipStreamSynchronize(e->stream));
@@ -290,6 +328,7 @@ static void prepare_expert_blas(Engine *e) {
         }
         e->blas_order[at] = expert;
     }
+    if (e->compact_experts) plan_expert_groups(e);
     HIP(hipMemcpyAsync(e->blas_order_gpu, e->blas_order, e->blas_experts * sizeof(int),
                        hipMemcpyHostToDevice, e->stream));
 }
@@ -1202,6 +1241,8 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         BLAS(rocblas_set_atomics_mode(e->blas, rocblas_atomics_not_allowed));
         size_t values = blas_attention_batch * heads * head_dim;
         bool expert_blas = batch >= blas_expert_min_batch;
+        e->expert_transpose = expert_blas && getenv("INK_EXPERT_TRANSPOSE");
+        e->compact_experts = expert_blas && getenv("INK_EXPERT_COMPACT");
         size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
         e->blas_unpack_values = unpack_values;
