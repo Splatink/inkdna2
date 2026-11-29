@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { body_limit = 8 * 1024 * 1024, queue_limit = 8, write_timeout = 30 };
+enum { body_limit = 8 * 1024 * 1024, queue_limit = 8, write_timeout = 30, decode_window = 32 };
 
 typedef enum { NO_ROUTE, HEALTH, MODELS, MODEL, CHAT, MESSAGES, COUNT, RESPONSES } Route;
 
@@ -28,6 +28,7 @@ typedef struct {
     int prefilled, generated, limit, token;
     double start, decode_start, last_write;
     double prefill_seconds, decode_seconds;
+    double reload_seconds, migration_seconds, first_token_seconds, decode_window_seconds;
     bool pending_chunk, submit_token;
 } Job;
 
@@ -45,7 +46,7 @@ typedef struct {
     const char *key;
     uint64_t next_id, served;
     guint idle;
-    bool reopen;
+    bool reopen, benchmark;
 } Server;
 
 static Route route(const char *path) {
@@ -257,14 +258,24 @@ static void flush_events(Job *job) {
 
 static void job_start(Server *s, Job *job) {
     if (s->reopen) {
+        double start = monotonic_seconds();
         engine_close(s->engine);
         load_engine(s);
+        job->reload_seconds = monotonic_seconds() - start;
         s->reopen = false;
     }
     engine_reset(s->engine);
     job->start = monotonic_seconds();
     job->reply = api_reply_open(job->api, &job->request, ++s->next_id);
     job->decode.pending = g_string_new(nullptr);
+    if (s->benchmark) {
+        int resident = engine_global_kv_device_tokens(s->engine);
+        fprintf(stderr, "Serve benchmark request=%llu prompt=%zu prior=0 limit=%d batch=%d "
+                        "global=%s sliding=FP32 device=%d host=%d reload=%.6f s\n",
+                (unsigned long long)s->served + 1, job->request.tokens.count, job->limit,
+                s->options.engine.batch, s->options.engine.q8_kv ? "Q8_0" : "FP32", resident,
+                s->options.engine.context - resident, job->reload_seconds);
+    }
     if (s->tui) {
         tui_begin_request(s->tui);
         tui_requests(s->tui, s->served, s->queue.length, true);
@@ -284,11 +295,32 @@ static void job_start(Server *s, Job *job) {
     }
 }
 
+static void benchmark_window(const char *phase, int start, int count, double seconds) {
+    fprintf(stderr, "Serve benchmark %s [%d,%d) %.6f s %.2f t/s\n", phase, start, start + count,
+            seconds, count / seconds);
+}
+
+static void benchmark_finish(Server *s, Job *job, bool length, const char *error) {
+    int steps = job->generated ? job->generated - 1 : 0;
+    int remaining = steps % decode_window;
+    if (remaining)
+        benchmark_window("decode-window", job->prefilled + steps - remaining, remaining,
+                         job->decode_window_seconds);
+    int resident = engine_global_kv_device_tokens(s->engine);
+    fprintf(stderr, "Serve benchmark result=%s generated=%d decode-steps=%d "
+                    "prefill=%.6f s first-token=%.6f s decode=%.6f s migration=%.6f s "
+                    "device=%d host=%d\n", error ? "error" : length ? "length" : "stop",
+            job->generated, steps, job->prefill_seconds, job->first_token_seconds,
+            job->decode_seconds, job->migration_seconds, resident, s->options.engine.context - resident);
+}
+
 static void finish(Server *s, Job *job, bool length, const char *error) {
     if (!error && !chat_decode_finish(&job->decode, job->reply, length))
         error = "Inkling returned an invalid tool call";
     if (error)
         tui_diagnostic(s->tui, TUI_ERROR, "Request %llu: %s", (unsigned long long)s->next_id, error);
+    if (s->benchmark)
+        benchmark_finish(s, job, length, error);
     if (job->request.stream) {
         if (error)
             api_reply_error(job->reply, error);
@@ -316,6 +348,8 @@ static void prefill(Server *s, Job *job) {
     engine_submit(s->engine, tokens.data + job->prefilled, count, final ? s->logits : nullptr);
     double end = monotonic_seconds();
     job->prefill_seconds += end - start;
+    if (s->benchmark)
+        benchmark_window("prefill-window", job->prefilled, count, end - start);
     job->prefilled += count;
     if (s->tui) {
         tui_work(s->tui, TUI_PREFILL, count, end - start,
@@ -327,7 +361,9 @@ static void prefill(Server *s, Job *job) {
             if (s->tui)
                 tui_inference(s->tui, "Preparing generation (moving KV to VRAM)", 0, 0,
                               engine_position(s->engine));
+            double migration_start = monotonic_seconds();
             s->reopen = engine_prepare_decode(s->engine, job->limit);
+            job->migration_seconds = monotonic_seconds() - migration_start;
             if (s->tui)
                 dashboard_configure(s);
         }
@@ -349,6 +385,19 @@ static void decode(Server *s, Job *job) {
     if (job->submit_token)
         job->decode_seconds += end - start;
     ++job->generated;
+    if (s->benchmark) {
+        if (job->submit_token) {
+            int steps = job->generated - 1;
+            job->decode_window_seconds += end - start;
+            if (steps % decode_window == 0) {
+                benchmark_window("decode-window", job->prefilled + steps - decode_window, decode_window,
+                                 job->decode_window_seconds);
+                job->decode_window_seconds = 0;
+            }
+        } else {
+            job->first_token_seconds = job->reload_seconds + end - job->start;
+        }
+    }
     if (s->tui) {
         int steps = job->generated - 1;
         tui_work(s->tui, TUI_DECODE, job->submit_token, job->submit_token ? end - start : 0,
@@ -572,7 +621,7 @@ static gboolean stop_server(gpointer context) {
 void server_run(const Gguf *model, Tokenizer *tokenizer, Tui *tui, ServerOptions options) {
     Server s = {.options = options, .model = model, .tokenizer = tokenizer, .tui = tui,
                 .key = g_getenv("INK_API_KEY"), .http = soup_server_new(nullptr, nullptr),
-                .loop = g_main_loop_new(nullptr, false),
+                .loop = g_main_loop_new(nullptr, false), .benchmark = !tui && g_getenv("INK_BENCH_SERVE"),
                 .next_id = (uint64_t)g_random_int() << 32};
     if (tui)
         tui_status(tui, "Opening listeners");

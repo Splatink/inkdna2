@@ -2,6 +2,40 @@
 
 Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10700. The GPU uses a wave32 `gfx1030` HIP code object. The historical runs in the first table used the Inkling-2-Mini-UD-Q2_K_XL GGUF. The current regression model is DASLab IQ3_S.
 
+## Serving batch and KV placement
+
+Run the headless server and the streamed Chat Completions benchmark from
+separate shells. Start a fresh server for each configuration. The client
+repeats `LICENSE` with a summary instruction and verifies the exact prompt
+length against API usage. Requests run serially from empty context with
+greedy sampling. The second trial reuses the serving process.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only </dev/null > serve-default.log 2>&1
+```
+
+```sh
+python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 2
+python3 tests/test-api.py
+```
+
+Repeat with `--batch 1536`, `--batch 1984`, or `--batch 2048` on the server.
+For late-context runs use `--prompt-tokens 65408` on the client and compare
+the same batch with and without `--adaptive-kv` on the server. The default
+serving cache uses global Q8_0 and sliding FP32 KV at 65,536 capacity.
+
+The server records whether KV migration took place and the global device and
+mapped-host positions per visit before prefill and after decode. Prefill
+windows cover individual submissions. Decode windows cover up to 32
+successive submissions and their samples. The first sampled token comes from
+the final prefill logits, so 128 generated tokens require 127 decode steps.
+Server time to first token includes any migration and engine reload. Client
+time to first content also includes HTTP overhead and waits for a text or
+reasoning delta. Client total time includes the complete event stream.
+
+## Historical benchmarks
+
 | Run | Context capacity | Prompt / decode tokens | Microbatch | Prefill tokens/s | Decode tokens/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Original InkDNA, q8_0 KV | 65,536 | Original repeated fox prompt / 64 | 2,048 | 588.9 | 30.5 |
