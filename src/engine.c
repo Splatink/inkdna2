@@ -1487,9 +1487,9 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
     feed_forward(e, l, s, ffn, cur, retained, slot);
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv,
-                    bool adaptive_kv, bool blas_prefill, bool q8_kv, const char *profile,
-                    const char *record_experts) {
+Engine *engine_open(const Gguf *model, EngineOptions opt) {
+    int context = opt.context, batch = opt.batch;
+    bool q8_kv = opt.q8_kv;
     if (context <= 0 || batch <= 0 || batch > 4096)
         fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
@@ -1497,9 +1497,9 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->embeddings = gguf_tensor(model, "token_embd.weight");
     e->capacity = context;
     e->max_batch = batch;
-    e->adaptive_kv = adaptive_kv;
-    e->expert_profile = profile;
-    e->q8_flash_half = q8_kv && getenv("INK_Q8_FLASH_F16");
+    e->adaptive_kv = opt.adaptive_kv;
+    e->expert_profile = opt.profile;
+    e->q8_flash_half = q8_kv && (opt.tuned_serve || getenv("INK_Q8_FLASH_F16"));
     e->q8_replay_kernels = getenv("INK_Q8_PREFILL_REPLAY");
     const char *replay_at = getenv("INK_Q8_PREFILL_REPLAY_AT");
     if (e->q8_replay_kernels || replay_at) {
@@ -1529,14 +1529,14 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         reserve_profile_marks(e->profile, profile_marks);
     }
 #ifdef INK_ROCBLAS
-    if (blas_prefill && batch >= 128) {
+    if ((opt.blas_prefill && batch >= 128) || (opt.tuned_serve && batch >= blas_expert_min_batch)) {
         BLAS(rocblas_create_handle(&e->blas));
         BLAS(rocblas_set_stream(e->blas, e->stream));
         BLAS(rocblas_set_atomics_mode(e->blas, rocblas_atomics_not_allowed));
         size_t values = blas_attention_batch * heads * head_dim;
         bool expert_blas = batch >= blas_expert_min_batch;
-        e->expert_transpose = expert_blas && getenv("INK_EXPERT_TRANSPOSE");
-        e->compact_experts = expert_blas && getenv("INK_EXPERT_COMPACT");
+        e->expert_transpose = expert_blas && (opt.tuned_serve || getenv("INK_EXPERT_TRANSPOSE"));
+        e->compact_experts = expert_blas && (opt.tuned_serve || getenv("INK_EXPERT_COMPACT"));
         size_t unpack_values =
             expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
@@ -1558,11 +1558,11 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         }
     }
 #else
-    if (blas_prefill)
+    if (opt.blas_prefill)
         fail("--blas-prefill requires a build with INK_ROCBLAS=1");
 #endif
-    prepare_kernels(e, kernels);
-    if (!gpu_kv)
+    prepare_kernels(e, opt.kernels);
+    if (!opt.gpu_kv)
         upload_weights(e, false, nullptr);
     e->temporary.limit = (size_t)batch * 64000;
     e->persistent.limit = (size_t)batch * width * 12;
@@ -1581,8 +1581,8 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     HIP(hipHostMalloc((void **)&e->embedding_data, embedding_bytes, hipHostMallocDefault));
     const char *graph = getenv("INK_GRAPH");
     e->enable_gqa_decode = !getenv("INK_NO_GQA_DECODE");
-    e->tile_q8_decode = q8_kv && getenv("INK_Q8_DECODE_TILE");
-    e->q8_decode_span = span;
+    e->tile_q8_decode = q8_kv && (opt.tuned_serve || getenv("INK_Q8_DECODE_TILE"));
+    e->q8_decode_span = opt.tuned_serve && e->tile_q8_decode ? 384 : span;
     const char *decode_span = e->tile_q8_decode ? getenv("INK_Q8_DECODE_SPAN") : nullptr;
     if (decode_span) {
         char *end;
@@ -1600,15 +1600,24 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->counts = GPU(int, experts);
     e->pairs = GPU(int, batch *experts);
     e->routing_weights = GPU(float, batch *selected);
-    if (record_experts || adaptive_kv) {
-        e->record_experts = record_experts;
+    if (opt.record_experts || opt.adaptive_kv) {
+        e->record_experts = opt.record_experts;
         e->expert_usage = GPU(unsigned, 48 * experts);
         HIP(hipMemset(e->expert_usage, 0, 48 * experts * sizeof(unsigned)));
     }
-    allocate_sequence(e, gpu_kv, q8_kv);
-    if (gpu_kv)
-        upload_weights(e, true, profile);
+    allocate_sequence(e, opt.gpu_kv, q8_kv);
+    if (opt.gpu_kv)
+        upload_weights(e, true, opt.profile);
     prepare_layers(e);
+    if (opt.tuned_serve) {
+        const char *prefill = "native";
+#ifdef INK_ROCBLAS
+        if (e->blas)
+            prefill = e->compact_experts ? "rocBLAS with transposed, compact experts" : "rocBLAS";
+#endif
+        fprintf(stderr, "Serve context %d, batch %d, %s prefill, packed-half global attention, "
+                        "Q8_0 decode span %d\n", context, batch, prefill, e->q8_decode_span);
+    }
     return e;
 }
 

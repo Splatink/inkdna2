@@ -38,7 +38,9 @@ static void prefill(Engine *engine, const Tokens *tokens, int step, float *logit
 
 static void probe(const Gguf *model, const char *kernels, const Tokens *tokens, int step,
                   bool q8, bool adaptive, const char *record, float *prompt_logits, int *ids) {
-    Engine *engine = engine_open(model, kernels, context, step, false, adaptive, false, q8, nullptr, record);
+    Engine *engine = engine_open(model, (EngineOptions){.kernels = kernels, .context = context,
+                                 .batch = step, .adaptive_kv = adaptive, .q8_kv = q8,
+                                 .record_experts = record});
     int vocab = engine_vocab(engine);
     prefill(engine, tokens, step, prompt_logits);
     if (ids) {

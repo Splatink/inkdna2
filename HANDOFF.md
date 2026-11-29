@@ -32,6 +32,13 @@ telemetry. The server binds loopback and any Tailscale IPv4 and IPv6
 addresses present on `tailscale0` at startup. The binary embeds the HIP
 kernels and also provides `prompt`, `bench`, `tokenize` and `test`.
 
+Default `serve` uses a 1,024-token batch, global Q8_0 and sliding FP32 KV,
+packed-half global prefill and 384-key tiled decode. Builds with rocBLAS
+use the transposed, compact expert path for eligible batches. The server
+keeps the loaded model across requests and uses the KV placement chosen at
+startup. `serve 64k` selects the prior FP32 configuration. The 64K CLI
+throughput records use their documented benchmark settings.
+
 OpenAI Chat Completions and Responses, and Anthropic Messages, support
 streamed replies and client-side function tools. The
 [OpenCode example](opencode.json.example) uses Chat Completions at

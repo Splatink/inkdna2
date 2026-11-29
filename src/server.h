@@ -6,11 +6,12 @@
 #include "tui.h"
 
 typedef struct {
-    const char *kernels, *effort, *profile, *record_experts;
-    int context, batch, max_tokens;
+    EngineOptions engine;
+    const char *effort;
+    int max_tokens;
     float temperature;
     unsigned seed;
-    bool gpu_kv, adaptive_kv, blas_prefill, q8_kv, localhost_only;
+    bool localhost_only;
 } ServerOptions;
 
 void server_run(const Gguf *model, Tokenizer *tokenizer, Tui *tui, ServerOptions options);

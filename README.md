@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. [DASLab GSQ-RCO IQ3_S model](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-**Performance status.** A tuned DASLab IQ3_S CLI benchmark started from empty context and processed 65,408 prompt tokens at batch 1,984 followed by 128 greedy decode steps. With global Q8_0 KV, sliding FP32 KV, packed-half global attention and opt-in rocBLAS expert optimizations, it averaged 382.09 prompt tokens/s and 25.23 decode steps/s. The slowest windows measured 308.14 and 25.12 respectively. The 500 prompt tokens/s target remains open. Default `serve` uses batch 1,024, FP32 KV and native prefill kernels. OpenCode serving throughput has yet to be benchmarked with a matched workload. [64K benchmark and command](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation) · [Session handoff](HANDOFF.md)
+**Performance status.** A tuned DASLab IQ3_S CLI benchmark started from empty context and processed 65,408 prompt tokens at batch 1,984 followed by 128 greedy decode steps. With global Q8_0 KV, sliding FP32 KV, packed-half global attention and rocBLAS expert optimizations, it averaged 382.09 prompt tokens/s and 25.23 decode steps/s. The slowest windows measured 308.14 and 25.12 respectively. The 500 prompt tokens/s target remains open. Default `serve` now uses these kernel optimizations with a 1,024-token batch and keeps its weights loaded across requests. The figures above measure the single-run CLI configuration. [64K benchmark and command](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation) · [Session handoff](HANDOFF.md)
 
 ## Run
 
@@ -10,8 +10,7 @@ Install CMake 3.21 or newer, Ninja, pkg-config, a C23 compiler with `#embed` and
 
 ```sh
 ./build.sh
-./build/inkdna
-./build/inkdna serve 64k-long --q8-kv
+./build/inkdna serve
 ```
 
 `build.sh` configures and builds with CMake and Ninja. You can also invoke them directly:
@@ -21,20 +20,28 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional rocBLAS build. CMake writes `inkdna` to the build directory with its HIP kernels embedded. `INK_KERNELS` can select a separate code object for experiments.
+The build detects rocBLAS development files automatically. Use `INK_ROCBLAS=1 ./build.sh` to require rocBLAS or `INK_ROCBLAS=0 ./build.sh` for a native-only build. CMake accepts `-DINK_ROCBLAS=AUTO`, `ON` or `OFF`. Install the rocBLAS library data for gfx1030 to use rocBLAS on the target Radeon. `INK_KERNELS` can select a separate code object for experiments.
 
-| Preset | Total context | Maximum prefill microbatch |
-| --- | ---: | ---: |
-| `64k` (default) | 65,536 | 1,024 |
-| `64k-low-scratch` | 65,536 | 128 |
-| `64k-long` | 65,536 | 1,024 (adaptive KV for decode) |
-| `64k-fast` | 65,536 | 4,096 (adaptive KV and optional rocBLAS) |
+| Launch or preset | Total context | Maximum prefill microbatch | Global KV |
+| --- | ---: | ---: | --- |
+| `serve` | 65,536 | 1,024 | Q8_0 |
+| `64k` (`prompt` default) | 65,536 | 1,024 | FP32 |
+| `64k-low-scratch` | 65,536 | 128 | FP32 |
+| `64k-long` | 65,536 | 1,024 | FP32 with adaptive placement for decode |
+| `64k-fast` | 65,536 | 4,096 | FP32 with adaptive placement and rocBLAS prefill |
 
 InkDNA looks for `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` and downloads the 10.64 GiB DASLab model from Hugging Face if the file is missing. It reports progress, verifies the byte count and SHA-256, and installs the verified file atomically. An interrupted transfer starts over on the next attempt. Use `--model PATH` or `INK_MODEL` to select a local file directly. [Pinned DASLab model revision](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/fd4373458329aca8f2e34bf05249c010fc5ccd19)
 
 ## Use the API
 
 `inkdna` and `inkdna serve` start the same server on port **3987**.
+With no explicit preset, the server uses packed-half prefill for global
+attention, tiled Q8_0 decode with 384-key splits, and FP32 sliding KV. Builds
+with rocBLAS use it for eligible prefill work when the batch capacity is at
+least 512. The default places global KV in VRAM as space permits and maps any
+remaining rows in system RAM. For the original FP32 serving configuration,
+run `./build/inkdna serve 64k`.
+
 In a terminal the dashboard shows listening addresses, request activity,
 prefill and generation rates, and CPU, RAM, GPU and VRAM readings.
 With redirected input or output it runs headless and logs startup to stderr.
@@ -102,11 +109,11 @@ greedy generation. Run `./build/inkdna --help` for all options.
 ./build/inkdna prompt 64k-low-scratch --file prompt.txt -n 128
 ```
 
-The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
+The context size counts both prompt and generated tokens. Generation stops at the context limit. With the default `prompt` settings, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 
 ## Q8_0 global KV
 
-Pass `--q8-kv` to store global attention keys and values in 32-element
+`serve` enables Q8_0 by default. With other presets, pass `--q8-kv` to store global attention keys and values in 32-element
 Q8_0 blocks. Sliding-window KV remains FP32. At 65,536 positions
 the eight global visits use 1.0625 GiB of packed KV, compared to
 4 GiB in FP32. The option works with the default placement,

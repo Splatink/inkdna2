@@ -16,14 +16,15 @@
 #include <unistd.h>
 
 typedef struct {
-    const char *model, *kernels, *file, *prompt, *effort, *dump, *profile, *record_experts;
+    EngineOptions engine;
+    const char *model, *file, *prompt, *effort, *dump;
     const char *prompt_ids, *decode_ids;
     const char *test;
-    int context, batch, generate, bench_prompt, report, decode_report;
+    int generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
     bool explicit_prompt_count, explicit_decode_count, prompt_mode, localhost_only;
-    bool raw, benchmark, tokenize, special, gpu_kv, adaptive_kv, blas_prefill, q8_kv;
+    bool raw, benchmark, tokenize, special;
 } Options;
 
 static void usage(FILE *out) {
@@ -35,6 +36,7 @@ static void usage(FILE *out) {
         "       inkdna tokenize --raw -p TEXT\n"
         "       inkdna test [inference|quant] [--model PATH]\n\n"
         "  serve                  Serve the OpenAI and Anthropic APIs on port 3987 (default)\n"
+        "                         Uses tuned Q8_0 global KV by default; select 64k for FP32\n"
         "  --localhost-only       Serve only on IPv4 and IPv6 loopback\n"
         "  -p, --prompt TEXT       Text prompt\n"
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
@@ -89,10 +91,8 @@ static const char *argument(int argc, char **argv, int *i) {
 static Options options(int argc, char **argv) {
     Options opt = {
         .model = getenv("INK_MODEL"),
-        .kernels = getenv("INK_KERNELS"),
+        .engine = {.kernels = getenv("INK_KERNELS"), .context = 65536, .batch = 1024},
         .effort = "0.9",
-        .context = 65536,
-        .batch = 1024,
         .generate = 256,
         .report = 1024,
         .decode_report = 32,
@@ -109,15 +109,15 @@ static Options options(int argc, char **argv) {
     if (i < argc && !strcmp(argv[i], "64k")) {
         ++i;
     } else if (i < argc && !strcmp(argv[i], "64k-low-scratch")) {
-        opt.batch = 128;
+        opt.engine.batch = 128;
         ++i;
     } else if (i < argc && !strcmp(argv[i], "64k-long")) {
-        opt.adaptive_kv = true;
+        opt.engine.adaptive_kv = true;
         ++i;
     } else if (i < argc && !strcmp(argv[i], "64k-fast")) {
-        opt.adaptive_kv = true;
-        opt.blas_prefill = true;
-        opt.batch = 4096;
+        opt.engine.adaptive_kv = true;
+        opt.engine.blas_prefill = true;
+        opt.engine.batch = 4096;
         ++i;
     } else if (i == 1 && i < argc && !strcmp(argv[i], "bench")) {
         opt.benchmark = true;
@@ -134,6 +134,9 @@ static Options options(int argc, char **argv) {
         ++i;
         if (i < argc && (!strcmp(argv[i], "inference") || !strcmp(argv[i], "quant")))
             opt.test = argv[i++];
+    } else if (!opt.prompt_mode) {
+        opt.engine.tuned_serve = true;
+        opt.engine.q8_kv = true;
     }
 
     for (; i < argc; ++i) {
@@ -155,9 +158,9 @@ static Options options(int argc, char **argv) {
             opt.generate = number(VALUE(), 0, 1048576);
             opt.explicit_decode_count = true;
         } else if (IS("--context"))
-            opt.context = number(VALUE(), 1, 1048576);
+            opt.engine.context = number(VALUE(), 1, 1048576);
         else if (IS("--batch"))
-            opt.batch = number(VALUE(), 1, 4096);
+            opt.engine.batch = number(VALUE(), 1, 4096);
         else if (IS("--prompt-tokens")) {
             opt.bench_prompt = number(VALUE(), 1, 1048576);
             opt.explicit_prompt_count = true;
@@ -185,17 +188,17 @@ static Options options(int argc, char **argv) {
         else if (IS("--raw"))
             opt.raw = true;
         else if (IS("--q8-kv"))
-            opt.q8_kv = true;
+            opt.engine.q8_kv = true;
         else if (IS("--gpu-kv"))
-            opt.gpu_kv = true;
+            opt.engine.gpu_kv = true;
         else if (IS("--adaptive-kv"))
-            opt.adaptive_kv = true;
+            opt.engine.adaptive_kv = true;
         else if (IS("--blas-prefill"))
-            opt.blas_prefill = true;
+            opt.engine.blas_prefill = true;
         else if (IS("--expert-profile"))
-            opt.profile = VALUE();
+            opt.engine.profile = VALUE();
         else if (IS("--record-experts"))
-            opt.record_experts = VALUE();
+            opt.engine.record_experts = VALUE();
         else if (IS("--show-special"))
             opt.special = true;
         else
@@ -203,8 +206,10 @@ static Options options(int argc, char **argv) {
 #undef VALUE
 #undef IS
     }
-    if (opt.gpu_kv && opt.adaptive_kv)
+    if (opt.engine.gpu_kv && opt.engine.adaptive_kv)
         fail("Choose --gpu-kv or --adaptive-kv");
+    if (opt.engine.tuned_serve && opt.engine.batch > opt.engine.context)
+        opt.engine.batch = opt.engine.context;
     bool serving = !opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt_mode;
     if (serving && (opt.prompt || opt.file || opt.raw || opt.dump || opt.special))
         fail("Local generation options require the prompt subcommand");
@@ -303,11 +308,9 @@ static Tokens encode_prompt(const Options *opt, Tokenizer *tokenizer, Text promp
 
 static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tokens tokens,
                        Tokens forced) {
-    if ((size_t)opt.batch > tokens.count)
-        opt.batch = tokens.count;
-    Engine *engine = engine_open(model, opt.kernels, opt.context, opt.batch, opt.gpu_kv,
-                                 opt.adaptive_kv, opt.blas_prefill, opt.q8_kv, opt.profile,
-                                 opt.record_experts);
+    if ((size_t)opt.engine.batch > tokens.count)
+        opt.engine.batch = tokens.count;
+    Engine *engine = engine_open(model, opt.engine);
     int vocab = engine_vocab(engine);
     float *logits = allocate(vocab, sizeof *logits);
     if (forced.count)
@@ -317,8 +320,8 @@ static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tok
     bool need_logits = opt.generate || opt.dump;
     for (int i = 0; i < (int)tokens.count;) {
         int count = (int)tokens.count - i;
-        if (count > opt.batch)
-            count = opt.batch;
+        if (count > opt.engine.batch)
+            count = opt.engine.batch;
         if (opt.benchmark && count > opt.report - (i - window))
             count = opt.report - (i - window);
         bool last = i + count == (int)tokens.count;
@@ -357,7 +360,7 @@ static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tok
             fflush(stdout);
         }
         ++emitted;
-        if (engine_position(engine) >= opt.context || (!opt.benchmark && emitted == opt.generate))
+        if (engine_position(engine) >= opt.engine.context || (!opt.benchmark && emitted == opt.generate))
             break;
         engine_submit(engine, &token, 1, logits);
         ++decoded;
@@ -432,8 +435,8 @@ static void run_cli(Options opt, const Gguf *model, Tokenizer *tokenizer) {
             tokens.count = opt.bench_prompt;
         }
         size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
-        if (context_use > (size_t)opt.context)
-            fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
+        if (context_use > (size_t)opt.engine.context)
+            fail("Run needs %zu context tokens, capacity is %d", context_use, opt.engine.context);
         run_tokens(opt, model, tokenizer, tokens, forced);
     }
     if (owns_prompt)
@@ -459,18 +462,15 @@ int main(int argc, char **argv) {
     free(default_path);
     if (opt.test) {
         if (!strcmp(opt.test, "quant"))
-            verify_quant(&model, opt.kernels);
+            verify_quant(&model, opt.engine.kernels);
         else
-            verify_inference(&model, opt.kernels);
+            verify_inference(&model, opt.engine.kernels);
     } else {
         Tokenizer *tokenizer = tokenizer_open(&model);
         if (serving) {
-            ServerOptions config = {.kernels = opt.kernels, .context = opt.context, .batch = opt.batch,
+            ServerOptions config = {.engine = opt.engine,
                                     .effort = opt.effort, .temperature = opt.temperature, .seed = opt.seed,
-                                    .max_tokens = opt.generate, .profile = opt.profile,
-                                    .record_experts = opt.record_experts, .gpu_kv = opt.gpu_kv,
-                                    .adaptive_kv = opt.adaptive_kv, .blas_prefill = opt.blas_prefill,
-                                    .q8_kv = opt.q8_kv, .localhost_only = opt.localhost_only};
+                                    .max_tokens = opt.generate, .localhost_only = opt.localhost_only};
             server_run(&model, tokenizer, tui, config);
         } else
             run_cli(opt, &model, tokenizer);

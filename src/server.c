@@ -208,11 +208,9 @@ static void job_active_close(Server *server) {
 }
 
 static void load_engine(Server *s) {
-    ServerOptions o = s->options;
     if (s->tui)
         tui_status(s->tui, "Loading model weights on GPU", 0, 0);
-    s->engine = engine_open(s->model, o.kernels, o.context, o.batch, o.gpu_kv,
-                            o.adaptive_kv, o.blas_prefill, o.q8_kv, o.profile, o.record_experts);
+    s->engine = engine_open(s->model, s->options.engine);
     if (s->tui)
         tui_gpu_ready(s->tui);
 }
@@ -296,7 +294,7 @@ static void finish(Server *s, Job *job, bool length, const char *error) {
 
 static void prefill(Server *s, Job *job) {
     Tokens tokens = job->request.tokens;
-    int count = MIN((int)tokens.count - job->prefilled, s->options.batch);
+    int count = MIN((int)tokens.count - job->prefilled, s->options.engine.batch);
     bool final = job->prefilled + count == (int)tokens.count;
     double start = monotonic_seconds();
     engine_submit(s->engine, tokens.data + job->prefilled, count, final ? s->logits : nullptr);
@@ -435,14 +433,14 @@ static void request(SoupServer *http, SoupServerMessage *msg, const char *path,
         Json *usage = json_object_new_object();
         json_object_object_add(usage, "input_tokens", json_object_new_int64(input.tokens.count));
         send_json(msg, 200, usage);
-    } else if (input.tokens.count >= (size_t)s->options.context) {
+    } else if (input.tokens.count >= (size_t)s->options.engine.context) {
         send_error(msg, api, 400, "Prompt leaves no room for generation in the context window");
     } else {
         Job *job = g_new0(Job, 1);
         job->message = g_object_ref(msg);
         job->api = api;
         job->request = input;
-        job->limit = MIN(input.max_tokens, s->options.context - (int)input.tokens.count);
+        job->limit = MIN(input.max_tokens, s->options.engine.context - (int)input.tokens.count);
         soup_server_message_pause(msg);
         g_queue_push_tail(&s->queue, job);
         schedule(s);

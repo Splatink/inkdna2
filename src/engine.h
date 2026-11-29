@@ -5,9 +5,13 @@
 
 typedef struct Engine Engine;
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv,
-                    bool adaptive_kv, bool blas_prefill, bool q8_kv, const char *profile,
-                    const char *record_experts);
+typedef struct {
+    const char *kernels, *profile, *record_experts;
+    int context, batch;
+    bool gpu_kv, adaptive_kv, blas_prefill, q8_kv, tuned_serve;
+} EngineOptions;
+
+Engine *engine_open(const Gguf *model, EngineOptions opt);
 bool engine_prepare_decode(Engine *e, int tokens);
 bool engine_decode_needs_migration(const Engine *e, int tokens);
 void engine_reset(Engine *e);
