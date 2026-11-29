@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-export INK_MODEL="${INK_MODEL:-$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf}"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 prompt='The quick brown fox jumps over the lazy dog. Καλημέρα — café 日本語 🚀'
+# DASLab IQ3_S fixtures from original InkDNA with FP32 KV. See docs/benchmarks.md.
 expected='371 157021 161319 220 32329 160581 82 150053 149876 161703 153350 13 163631 71848 70700 69246 150220 162389 220 90626 22912 220 108185'
 [[ "$(./run.sh tokenize --raw -p "$prompt")" == "$expected" ]]
 for batch in 1 32; do
@@ -30,6 +30,9 @@ print(f"Tokenizer, graph replay and batch consistency passed. Maximum logit diff
 PY
 
 ./run.sh --raw -p "$prompt" --temperature 0 --show-special --context 4096 --batch 32 -n 8 > "$tmp/direct-text"
+printf '\n\nThe quick brown fox jumps\n' > "$tmp/reference-text"
+cmp -- "$tmp/reference-text" "$tmp/direct-text"
+printf '%s\n' 'Greedy completion matched original InkDNA on DASLab IQ3_S.'
 INK_KV_DEVICE_TOKENS=8 ./run.sh --adaptive-kv --raw -p "$prompt" --temperature 0 --show-special \
     --context 4096 --batch 32 -n 8 --record-experts "$tmp/experts" > "$tmp/adaptive-text"
 cmp -- "$tmp/direct-text" "$tmp/adaptive-text"

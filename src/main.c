@@ -2,13 +2,11 @@
 #include "tokenizer.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -36,7 +34,7 @@ static void usage(FILE *out) {
         "  --effort LEVEL         none, minimal, low, medium, high, xhigh, or max (default high)\n"
         "  --temperature N        Sampling temperature (default 1, bench 0)\n"
         "  --seed N               Set the sampling seed\n"
-        "  --model PATH           Override automatic GGUF discovery\n"
+        "  --model PATH           Override the DASLab IQ3_S model path\n"
         "  --context N            Override preset context length\n"
         "  --batch N              Override prompt microbatch (1–4096)\n"
         "  --blas-prefill         Use optional FP32 rocBLAS for prefill\n"
@@ -203,55 +201,17 @@ static Options options(int argc, char **argv) {
     return opt;
 }
 
-static char *discover_model(void) {
+static char *default_model_path(void) {
     const char *home = getenv("HOME");
     if (!home || !*home)
         fail("HOME is unset. Pass --model PATH or set INK_MODEL");
-    size_t length = strlen(home) + sizeof "/.models";
-    char *directory = allocate(length, 1);
-    snprintf(directory, length, "%s/.models", home);
-    DIR *dir = opendir(directory);
-    if (!dir)
-        fail("Cannot search %s for a model. Pass --model PATH or set INK_MODEL", directory);
-
-    const char preferred[] = "Inkling-2-Mini-UD-Q2_K_XL.gguf";
-    char *name = nullptr;
-    int best = 0;
-    bool ambiguous = false;
-    for (struct dirent *entry; (entry = readdir(dir));) {
-        const char *candidate = entry->d_name;
-        size_t size = strlen(candidate);
-        if (size <= 5 || strcasecmp(candidate + size - 5, ".gguf"))
-            continue;
-        struct stat info;
-        if (fstatat(dirfd(dir), candidate, &info, 0) || !S_ISREG(info.st_mode))
-            continue;
-        int rank = 1;
-        if (!strcasecmp(candidate, preferred))
-            rank = 3;
-        else if (strcasestr(candidate, "Inkling-2-Mini") && strcasestr(candidate, "Q2_K_XL"))
-            rank = 2;
-        if (rank == best)
-            ambiguous = true;
-        if (rank <= best)
-            continue;
-        best = rank;
-        ambiguous = false;
-        free(name);
-        name = strdup(candidate);
-        if (!name)
-            fail("Cannot store model filename");
-    }
-    closedir(dir);
-    if (!name)
-        fail("No GGUF found in %s. Pass --model PATH or set INK_MODEL", directory);
-    if (ambiguous)
-        fail("Multiple GGUFs match in %s. Pass --model PATH or set INK_MODEL", directory);
-    size_t path_size = strlen(directory) + strlen(name) + 2;
-    char *path = allocate(path_size, 1);
-    snprintf(path, path_size, "%s/%s", directory, name);
-    free(name);
-    free(directory);
+    const char suffix[] = "/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf";
+    size_t length = strlen(home) + sizeof suffix;
+    char *path = allocate(length, 1);
+    snprintf(path, length, "%s%s", home, suffix);
+    struct stat info;
+    if (stat(path, &info) || !S_ISREG(info.st_mode))
+        fail("Expected a DASLab IQ3_S GGUF at %s. Pass --model PATH or set INK_MODEL", path);
     return path;
 }
 
@@ -364,9 +324,9 @@ static void report(const char *phase, int start, int count, double elapsed) {
 
 int main(int argc, char **argv) {
     Options opt = options(argc, argv);
-    char *discovered = opt.model && *opt.model ? nullptr : discover_model();
-    Gguf g = gguf_open(discovered ? discovered : opt.model);
-    free(discovered);
+    char *default_path = opt.model && *opt.model ? nullptr : default_model_path();
+    Gguf g = gguf_open(default_path ? default_path : opt.model);
+    free(default_path);
     Tokenizer *t = tokenizer_open(&g);
     char *interactive = nullptr;
     if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {

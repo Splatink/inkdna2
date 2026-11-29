@@ -1,6 +1,6 @@
 # Benchmarks
 
-Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10700. The GPU uses a wave32 `gfx1030` HIP code object. The tests use the local Inkling-2-Mini-UD-Q2_K_XL GGUF.
+Hardware is an AMD Radeon RX 6750 XT with 12 GiB of VRAM and an Intel Core i7-10700. The GPU uses a wave32 `gfx1030` HIP code object. The historical runs in the first table used the Inkling-2-Mini-UD-Q2_K_XL GGUF. The current regression model is DASLab IQ3_S.
 
 | Run | Context capacity | Prompt / decode tokens | Microbatch | Prefill tokens/s | Decode tokens/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -39,7 +39,21 @@ Both engines used the same 65,408 raw token IDs followed by a reported count of 
 | InkDNA2, wide FP32 attention | 286.24 | 21.22 |
 | InkDNA2, sliding-window FP32 BLAS and larger expert tiles | 291.73 | 16.92 |
 
-Reproduce the original run with `./tests/bench-original.py --server-log /tmp/inkdna-original.log`. Use `--original PATH` or `--model PATH` to point to another checkout or model path. [Original server timings](results/rdna2-64k-original.txt)
+Use InkDNA2 revision `81ff44e` and the legacy UD-Q2_K_XL file to replay
+these historical runs. The tracked `LICENSE` is byte-identical to the
+GPLv3 input used in the logs.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+./tests/bench-original.py --file LICENSE --server-log /tmp/inkdna-original.log
+./run.sh bench --model "$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf" \
+  --adaptive-kv --blas-prefill --file LICENSE \
+  --prompt-tokens 65408 --batch 4096 --report-every 4096 \
+  --decode-report-every 32 -n 128 > /tmp/inkdna2-64k.log 2>&1
+./tests/check-bench.py /tmp/inkdna2-64k.log
+```
+
+[Original server timings](results/rdna2-64k-original.txt) · [InkDNA2 timings](results/rdna2-64k-sliding-blas.txt)
 
 ## FP8 cache experiment
 
@@ -96,11 +110,23 @@ Bench mode repeats or truncates an input token stream to the requested prompt le
 
 Save one run per log and use `./tests/check-bench.py PATH` to check window coverage and minimum rates. Use a clean GPU when measuring. `INK_PROFILE=1` adds GPU timing events and disables replay for attribution. Use ordinary bench mode for throughput numbers. `INK_GRAPH=0` disables replay for an A/B comparison.
 
-## Quality checks
+The original InkDNA benchmark helper defaults to the DASLab GGUF,
+the tracked `LICENSE`, and a 512-token microbatch at 65,536 context
+capacity. The 512-token setting passed a startup and inference check
+with 128 prompt tokens and eight generated tokens on the 12 GiB card.
+The 1,024- and 2,048-token settings ran out of VRAM while allocating
+the original engine's compute workspace. The original launcher uses
+Q8_0 for both global and sliding KV.
+
+```sh
+./tests/bench-original.py --server-log /tmp/inkdna-original-daslab.log
+```
+
+## Historical UD-Q2_K_XL quality checks
 
 A 23-token raw prompt containing Greek, Japanese, and emoji matched the original tokenizer's token IDs. Before the grouped decode optimizations, final logits from single-token and batched submissions had maximum difference `2.62e-5` across 200,058 tokens. On that same prompt, GPU reference logits had correlation 0.99835 with the standalone engine and agreed on the greedy token and membership of the top ten. The standalone engine and the reference perform floating-point projections with different kernel paths, and the logits differ. The two standalone KV placement modes returned bitwise-identical logits on the sampled prompt.
 
-All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. At 9,280 tokens, the optional dense and attention path matched the greedy token with correlation 0.99985 and logit RMSE 0.0678. This run included a forced KV spill at 8,192 positions. A 1,568-token prompt crossing the sliding-window wrap produced bitwise-identical logits with 128-token and 1,568-token microbatches. To check the current build, use `./tests/verify-quant.sh` and `./tests/verify-inference.sh`.
+All 15 on-disk tensor formats produced zero absolute error against the original GGML decoder on sampled real weight rows. The two standalone paths for a forced host KV spill, staging and direct mapping, returned bitwise-identical final logits on a 1,250-token prompt. An adaptive migration test preserved generated tokens and recorded all eight selected experts at each of the 48 visits. Applying an external expert residency profile produced bitwise-identical logits on the multilingual prompt. On a 2,048-token test, the optional FP32 rocBLAS path retained the same greedy token as native prefill, with final-logit RMSE 0.00048 and maximum difference 0.00258. At 9,280 tokens, the optional dense and attention path matched the greedy token with correlation 0.99985 and logit RMSE 0.0678. This run included a forced KV spill at 8,192 positions. A 1,568-token prompt crossing the sliding-window wrap produced bitwise-identical logits with 128-token and 1,568-token microbatches.
 
 ## DASLab IQ3_S on the FP32 path
 
@@ -146,6 +172,46 @@ FP32 KV, 4,096 capacity, batch 32) and InkDNA2 agreed on eight
 greedy IDs and shared nine of the first ten logit ranks. Across
 200,058 first-step logits the RMSE was 0.2804 and the maximum
 absolute difference was 0.8629.
+
+### DASLab inference regression
+
+`./tests/verify-inference.sh` uses the DASLab GGUF with an empty
+4,096-token context, 23 raw prompt tokens, and batches of 1 and 32
+for the FP32 logit check. The maximum difference across 200,058
+logits was 0.0000212193. Batch-one graph replay matched the
+non-graph path bit for bit. At batch 32, the eight-token greedy
+completion matched original InkDNA. FP32 adaptive KV also matched
+the completion and recorded all 48 visits with eight expert selections
+per processed token. With Q8_0 global and FP32 sliding KV, staged
+and device-only placement produced identical first-step logits and
+generated text. `./tests/verify-quant.sh` found zero absolute error
+for sampled scalar and octet decoding across all 15 DASLab tensor
+formats against original InkDNA's ggml.
+
+To regenerate the fixture, start the server from original InkDNA
+revision `9bd161a2a0dc7318613f258b376cd02adced8359` with the same
+GGUF, FP32 K and V, and full GPU offload.
+
+```sh
+"$HOME/Projects/inkdna/engine/build/bin/llama-server" \
+  -m "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --host 127.0.0.1 --port 8080 -ngl 99 -fa on -ctk f32 -ctv f32 \
+  -c 4096 -b 32 -ub 32 -np 1 --no-warmup --no-context-shift
+```
+
+After the server is ready, obtain the raw prompt IDs and request
+eight greedy tokens from those IDs.
+
+```sh
+curl -fsS http://127.0.0.1:8080/tokenize -H 'Content-Type: application/json' \
+  -d '{"content":"The quick brown fox jumps over the lazy dog. Καλημέρα — café 日本語 🚀","add_special":false,"parse_special":false}'
+curl -fsS http://127.0.0.1:8080/completion -H 'Content-Type: application/json' \
+  -d '{"prompt":[371,157021,161319,220,32329,160581,82,150053,149876,161703,153350,13,163631,71848,70700,69246,150220,162389,220,90626,22912,220,108185],"n_predict":8,"temperature":0,"cache_prompt":false,"return_tokens":true}'
+```
+
+The returned greedy IDs were `68014 371 157021 161319 220 32329
+160581 82`, yielding two leading newlines followed by
+`The quick brown fox jumps`.
 
 ## DASLab IQ3_S with global Q8_0 KV
 
@@ -194,10 +260,9 @@ Q8_0 for both global and sliding KV, with flash attention enabled and
 batch 32. It matched eight greedy IDs, shared nine top-ten IDs, and
 differed by 0.1916 RMSE and 1.0496 maximum absolute delta on the first
 logit vector. Both engines used 4,096 cache capacity and the same
-23 prompt IDs. The Q8_0 placement regression in
-`tests/verify-inference.sh` also checks bitwise logit equality and
-generated text between staged/adaptive and device placement on the
-installed UD-Q2_K_XL baseline.
+23 prompt IDs. The [DASLab inference regression](#daslab-inference-regression)
+also checks bitwise logit equality and generated text between
+staged/adaptive and device placement.
 
 ## Published RedStrata token workloads
 

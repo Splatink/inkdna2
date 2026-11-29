@@ -35,7 +35,7 @@ and merges online softmax partials. The rocBLAS path splits the score
 and value products and uses shared scratch. InkDNA2 emits FP32
 activations and launches separate output gating. The original InkDNA
 64K reference also uses Q8_0 KV, which gives a second precision control
-on the installed UD-Q2_K_XL model.
+on the historical UD-Q2_K_XL benchmark.
 
 For 65,536 positions and eight global visits, 32-element Q8_0 blocks
 reduce raw KV capacity from 4 GiB to 1.0625 GiB. This is a capacity

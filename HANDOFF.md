@@ -7,13 +7,14 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The next milestones cover model support, first-run setup, and the
-terminal UI. Further performance tuning is on hold during this work.
+The next milestones cover first-run setup and the terminal UI.
+Further performance tuning is on hold during this work.
 The [session checkpoint](#session-checkpoint) records the current 64K baseline.
 
 ```sh
 ./build.sh
 ./run.sh 64k -p 'Explain how DNS caching works.'
+./tests/verify-inference.sh
 ./tests/verify-quant.sh
 ```
 
@@ -22,21 +23,15 @@ The quant verifier requires a built original InkDNA reference checkout
 
 ## Next milestones
 
-1. **Remove Unsloth UD-Q2_K_XL support.** Remove legacy model discovery
-   and code used exclusively by that model. Keep the tensor formats
-   used by DASLab IQ3_S. Move the inference fixtures and regression
-   defaults to DASLab, verify them against original InkDNA using the
-   same GGUF, and update README and AGENTS.md. The current inference
-   verifier still uses the legacy Unsloth fixture.
-2. **Download DASLab IQ3_S on first run.** Put default model discovery
-   and download in the engine executable so direct invocation and
-   `run.sh` behave the same. Reuse the expected GGUF in
+1. **Download DASLab IQ3_S on first run.** Extend model discovery in
+   the executable so direct invocation and `run.sh` both download a
+   missing default model. Reuse the expected GGUF in
    `~/.models` when present. When it is missing, create the directory
    if needed and fetch the GGUF from Hugging Face. Preserve explicit
    `--model` and `INK_MODEL` overrides. Show download progress and
    install the file under its final name only after validation.
    [DASLab model repository](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
-3. **Turn the interactive front end into a TUI.** Use the interactive
+2. **Turn the interactive front end into a TUI.** Use the interactive
    `./run.sh` entry point for prompt input, streamed output, and model
    download, loading, prefill, and decode status. Display prompt and
    generation tokens/s separately, plus GPU utilization, VRAM use, CPU
@@ -56,19 +51,9 @@ context with the legacy Unsloth GGUF. The InkDNA2 run's first prefill
 window reached 526.19 t/s and the final window reached 202.26 t/s.
 It placed 8,469 MiB of weights in VRAM, with only 8,155 full-attention
 KV positions per visit on device and 57,381 mapped to host memory.
-Reproduce the run with the tracked
-`LICENSE`, which matches the recorded GPLv3 input byte for byte.
-[Local benchmark methodology](docs/benchmarks.md) ·
+The commands and revisions needed to replay these runs are in the
+[historical benchmark record](docs/benchmarks.md#matched-original-engine-benchmark).
 [InkDNA2 run log](docs/results/rdna2-64k-sliding-blas.txt)
-
-```sh
-INK_ROCBLAS=1 ./build.sh
-./run.sh bench --model "$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf" \
-  --adaptive-kv --blas-prefill --file LICENSE \
-  --prompt-tokens 65408 --batch 4096 --report-every 4096 \
-  --decode-report-every 32 -n 128 > /tmp/inkdna2-64k.log 2>&1
-./tests/check-bench.py /tmp/inkdna2-64k.log
-```
 
 The checker fails when any measured window misses its target, even
 with full context coverage. The RX 6750 XT has 40 CUs and 432 GB/s
@@ -131,21 +116,15 @@ remains open.
 
 ## DASLab IQ3_S qualification
 
-The 3.50 bpw GGUF is installed at
+The 3.50 bpw GGUF is installed at the default path
 `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (11,425,259,648 bytes).
-Select it explicitly with `--model`. The engine stages BF16 embedding
-rows from the host-mapped GGUF alongside the existing IQ4_XS route.
-The DASLab file also needs IQ4_NL and IQ3_S for expert weights. Both
-now dispatch through decode, tiled prefill, and optional rocBLAS unpack.
-The gfx1030 rocBLAS build passed, and host execution of the scalar and
-octet decoders matched original InkDNA's ggml dequantizers on sampled
-rows from both installed models. On DASLab the maximum absolute error
-for BF16, IQ4_NL and IQ3_S was zero across 294,912, 147,456 and 294,912
-values respectively. A subsequent RX 6750 XT run passed both GPU quant
-checks. Original InkDNA and InkDNA2 agreed on eight greedy IDs for
-the multilingual prompt with the same DASLab file and FP32 KV. The
-2K and 16K DASLab baselines and first-step logit differences are in
-[the benchmark record](docs/benchmarks.md#daslab-iq3_s-on-the-fp32-path).
+The engine stages BF16 embedding rows from the host-mapped GGUF and
+supports all 15 tensor formats in the file, including IQ4_XS projections
+and IQ4_NL and IQ3_S expert weights. Both verification scripts use
+DASLab. The inference verifier matches original InkDNA's tokenizer
+IDs, first greedy ID, and eight-token completion with the same GGUF
+and FP32 KV.
+[Reference fixture and verification](docs/benchmarks.md#daslab-inference-regression)
 
 On the target GPU, verify the DASLab tensors and compare logits and
 greedy tokens against a compatible reference loading the exact same file.
@@ -153,7 +132,8 @@ greedy tokens against a compatible reference loading the exact same file.
 ```sh
 INK_ROCBLAS=1 ./build.sh
 ./tests/verify-quant.sh
-./run.sh --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" -p 'Explain DNS caching.' -n 1
+./tests/verify-inference.sh
+./run.sh -p 'Explain DNS caching.' -n 1
 ```
 
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
