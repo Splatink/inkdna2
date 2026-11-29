@@ -123,7 +123,7 @@ struct Engine {
     hipFunction_t unpack[43], unpack_transpose[43];
     bool expand_q8_once, blas_attention_f16, expert_transpose, compact_experts;
     float *dequant, *blas_query, *blas_result, *blas_denominator;
-    hipFunction_t blas_pack, blas_weight, blas_unpack, blas_gather, blas_scatter;
+    hipFunction_t blas_pack, blas_weight, blas_unpack, blas_sort, blas_gather, blas_scatter;
     float *blas_inputs, *blas_outputs;
     size_t blas_unpack_values;
     int *blas_counts, *blas_order, *blas_order_gpu, blas_experts;
@@ -314,6 +314,7 @@ static void prepare_kernels(Engine *e, const char *path) {
         get_kernel(e, &e->blas_pack, "reorder_q");
         get_kernel(e, &e->blas_weight, "weight_rows");
         get_kernel(e, &e->blas_unpack, "reorder_output");
+        get_kernel(e, &e->blas_sort, "sort_expert_pairs");
         get_kernel(e, &e->blas_gather, "blas_gather");
         get_kernel(e, &e->blas_scatter, "blas_scatter");
         for (unsigned i = 1; i < sizeof types / sizeof *types; ++i) {
@@ -417,6 +418,10 @@ static void plan_expert_groups(Engine *e) {
 }
 
 static void prepare_expert_blas(Engine *e) {
+    // Atomic appends can put a token in a different GEMM column on each run.
+    // Order the rows by token and routing rank to keep the FP32 reductions stable.
+    void *sort[] = {&e->pairs, &e->counts, &e->n};
+    launch(e, e->blas_sort, "sort expert pairs", experts, 1, 1, 128, 1, sort);
     HIP(hipMemcpyAsync(e->blas_counts, e->counts, experts * sizeof(int), hipMemcpyDeviceToHost,
                        e->stream));
     HIP(hipStreamSynchronize(e->stream));
@@ -1490,7 +1495,7 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
 Engine *engine_open(const Gguf *model, EngineOptions opt) {
     int context = opt.context, batch = opt.batch;
     bool q8_kv = opt.q8_kv;
-    if (context <= 0 || batch <= 0 || batch > 4096)
+    if (context <= 0 || batch <= 0 || batch > max_prefill_batch)
         fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;

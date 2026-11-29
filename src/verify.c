@@ -63,6 +63,45 @@ static void probe(const Gguf *model, const char *kernels, const Tokens *tokens, 
     engine_close(engine);
 }
 
+#ifdef INK_ROCBLAS
+static void check_tuned_reset(const Gguf *model, const char *kernels, const Tokens *pattern) {
+    enum { wide_batch = 1024 };
+    Tokens tokens = {};
+    for (size_t i = 0; i < 2 * wide_batch; ++i)
+        tokens_push(&tokens, pattern->data[i % pattern->count]);
+
+    Engine *engine = engine_open(model, (EngineOptions){.kernels = kernels, .context = context,
+                                 .batch = wide_batch, .q8_kv = true, .tuned_serve = true});
+    int vocab = engine_vocab(engine);
+    float *logits = allocate(vocab, sizeof *logits);
+    float *reference = allocate(vocab, sizeof *reference);
+    size_t bytes = (size_t)vocab * sizeof *logits;
+    int ids[generation];
+    for (int trial = 0; trial < 3; ++trial) {
+        engine_reset(engine);
+        prefill(engine, &tokens, wide_batch, logits);
+        if (!trial)
+            memcpy(reference, logits, bytes);
+        else if (memcmp(reference, logits, bytes))
+            fail("Repeated tuned prefill changed prompt logits");
+        for (int i = 0; i < generation; ++i) {
+            int id = greedy(logits, vocab);
+            if (!trial)
+                ids[i] = id;
+            else if (ids[i] != id)
+                fail("Repeated tuned generation changed greedy token %d", i);
+            if (i + 1 < generation)
+                engine_submit(engine, &id, 1, logits);
+        }
+    }
+    free(reference);
+    free(logits);
+    free(tokens.data);
+    engine_close(engine);
+    puts("Repeated tuned Q8_0 inference matched prompt logits and greedy tokens.");
+}
+#endif
+
 static void check_experts(const char *path, size_t steps) {
     FILE *file = fopen(path, "r");
     if (!file)
@@ -136,6 +175,9 @@ void verify_inference(const Gguf *model, const char *kernels) {
     check_completion(tokenizer, ids);
     puts("Greedy completion matched original InkDNA on DASLab IQ3_S.");
     puts("Reused engine matched fresh prompt logits after resetting the sequence.");
+#ifdef INK_ROCBLAS
+    check_tuned_reset(model, kernels, &tokens);
+#endif
 
     char record[] = "/tmp/inkdna-experts.XXXXXX";
     int fd = mkstemp(record);

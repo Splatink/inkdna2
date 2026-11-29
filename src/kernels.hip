@@ -438,6 +438,37 @@ extern "C" __global__ void combine(float *out, const float *expert_output, const
 }
 
 #if defined(INK_ROCBLAS)
+extern "C" __global__ void sort_expert_pairs(int *pairs, const int *counts, int batch) {
+    int expert = blockIdx.x;
+    int count = counts[expert];
+    if (count < 2)
+        return;
+    __shared__ int rows[max_prefill_batch];
+    // Pad a bitonic sorting network to the next power of two.
+    int size = 1 << (32 - __clz((unsigned)count - 1));
+    int *source = pairs + expert * batch;
+    int thread = threadIdx.x;
+    for (int i = thread; i < size; i += blockDim.x)
+        rows[i] = i < count ? source[i] : batch * selected;
+    __syncthreads();
+
+    for (int block = 2; block <= size; block *= 2) {
+        for (int step = block / 2; step; step /= 2) {
+            for (int pair = thread; pair < size / 2; pair += blockDim.x) {
+                int left = 2 * pair - (pair & (step - 1));
+                int right = left + step;
+                int a = rows[left], b = rows[right];
+                bool ascending = (left & block) == 0;
+                rows[left] = ascending ? min(a, b) : max(a, b);
+                rows[right] = ascending ? max(a, b) : min(a, b);
+            }
+            __syncthreads();
+        }
+    }
+    for (int i = thread; i < count; i += blockDim.x)
+        source[i] = rows[i];
+}
+
 extern "C" __global__ void blas_gather(float *out, const float *input, const int *experts_order,
                                        const int *counts, const int *pairs, int batch, int n,
                                        int width_in, int stride, int first) {

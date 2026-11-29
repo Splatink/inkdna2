@@ -63,6 +63,32 @@ requests returned different stream-content hashes at both prompt lengths,
 including on the default. The short API smoke suite passed on the default.
 [Client results and server windows](results/rdna2-daslab-serve-screen.txt)
 
+### Repeated greedy inference
+
+The batch screen exposed an inference reproducibility issue on `ae43872`.
+A direct engine probe ran the 2,048-token Chat Completions fixture above
+three times with batch 1,024, resetting context between runs. It submitted
+the first trial's decode IDs on subsequent trials. Final prompt logits
+changed on both repeats, and the first changed greedy ID was at index 82
+of 128. Both results reproduced with `INK_GRAPH=0`. Disabling packed-half
+prefill still changed prompt logits. Disabling rocBLAS or sorting the
+expert row lists on the host restored bit-for-bit repeated prompt logits.
+
+The rocBLAS path now sorts each expert's list by token index and routing
+rank before gathering the inputs to GEMM. The sort preserves the router
+selections and gives each routed token the same rocBLAS column on
+repeated requests. The inference verifier checks all final prompt logits
+and eight greedy IDs across three tuned 2,048-token runs at batch 1,024,
+global Q8_0 and sliding FP32. Two default 2K API requests matched all
+streamed content with 128 generated tokens, and `tests/test-api.py`
+passed. Two adaptive 16K requests at batch 2,048 also matched across
+the engine reload. [Verification and API windows](results/rdna2-daslab-serve-repeat.txt)
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+./build/inkdna test inference
+```
+
 ### Packed-half prefill key spans
 
 Use the tuned HIP code object on both sides to isolate the key span.

@@ -9,6 +9,7 @@ enum {
     width = 2304,
     experts = 128,
     selected = 8,
+    max_prefill_batch = 4096,
     inner = 1152,
     heads = 24,
     kv_heads = 8,
