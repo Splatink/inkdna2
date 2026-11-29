@@ -14,15 +14,22 @@ typedef struct { float *base; size_t used, limit; } Arena;
 
 enum {
     PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SLIDING, PROFILE_ATTN_GLOBAL,
-    PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS, PROFILE_COUNT
+    PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS,
+    PROFILE_EXPERT_UNPACK, PROFILE_EXPERT_GATHER, PROFILE_EXPERT_GEMM, PROFILE_EXPERT_SCATTER, PROFILE_COUNT
 };
 enum {
     profile_marks = 400, attention_batch = 32, blas_attention_batch = 128, dense_unpack_limit = 3072 * 2304,
     blas_expert_group = 4, blas_expert_tile = 1024, blas_expert_min_batch = 512
 };
 typedef struct {
-    hipEvent_t event[profile_marks];
-    unsigned label[profile_marks], used, batches[2];
+    hipEvent_t event;
+    unsigned label;
+} ProfileMark;
+typedef struct {
+    ProfileMark *marks;
+    unsigned capacity, used, batches[2];
+    bool detail_experts;
+    size_t expert_rows, expert_rows_padded;
     double total[2][PROFILE_COUNT], reported[PROFILE_COUNT];
 } Profile;
 typedef struct { Matrix down, gain, forget; } Controller;
@@ -111,12 +118,21 @@ static void blas_check(rocblas_status status, const char *call) {
 #endif
 
 #define HIP(call) hip_check((call), #call)
+static void reserve_profile_marks(Profile *p, unsigned capacity) {
+    ProfileMark *marks = realloc(p->marks, capacity * sizeof *marks);
+    if (!marks) fail("Cannot allocate GPU profile marks");
+    p->marks = marks;
+    for (unsigned i = p->capacity; i < capacity; ++i) HIP(hipEventCreate(&marks[i].event));
+    p->capacity = capacity;
+}
+
 static void mark(Engine *e, unsigned label) {
     Profile *p = e->profile;
     if (!p) return;
-    if (p->used == profile_marks) fail("GPU profile mark capacity exceeded");
-    p->label[p->used] = label;
-    HIP(hipEventRecord(p->event[p->used++], e->stream));
+    if (p->used == p->capacity) reserve_profile_marks(p, p->capacity * 2);
+    ProfileMark *current = &p->marks[p->used++];
+    current->label = label;
+    HIP(hipEventRecord(current->event, e->stream));
 }
 
 static void finish_profile_batch(Engine *e, int count) {
@@ -125,8 +141,10 @@ static void finish_profile_batch(Engine *e, int count) {
     unsigned single = count == 1;
     for (unsigned i = 1; i < p->used; ++i) {
         float ms;
-        HIP(hipEventElapsedTime(&ms, p->event[i - 1], p->event[i]));
-        p->total[single][p->label[i]] += ms;
+        unsigned label = p->marks[i].label;
+        HIP(hipEventElapsedTime(&ms, p->marks[i - 1].event, p->marks[i].event));
+        p->total[single][label] += ms;
+        if (label >= PROFILE_EXPERT_UNPACK) p->total[single][PROFILE_EXPERTS] += ms;
     }
     ++p->batches[single];
     p->used = 0;
@@ -227,22 +245,34 @@ static void project_experts_blas(Engine *e, Matrix m, const float *in, float *ou
     const float one = 1.f, zero = 0.f;
     const int *counts = e->counts, *pairs = e->pairs;
     int out_width = m.fused_situ ? inner : m.rows;
+    Profile *profile = e->profile && e->profile->detail_experts ? e->profile : nullptr;
     for (int at = 0; at < e->blas_experts; at += blas_expert_group) {
         int group = min_i(blas_expert_group, e->blas_experts - at);
         const int *order = e->blas_order_gpu + at;
         int population = e->blas_counts[e->blas_order[at]];
         void *unpack[] = {&m, &e->dequant, &order};
         launch(e, e->unpack[m.type], "unpack experts", m.rows, group, 1, 128, 1, unpack);
+        if (profile) mark(e, PROFILE_EXPERT_UNPACK);
         for (int first = 0; first < population; first += blas_expert_tile) {
             int n = GRID(min_i(blas_expert_tile, population - first), 8) * 8;
             void *gather[] = {&e->blas_inputs, &in, &order, &counts, &pairs, &batch, &n, &m.cols, &stride, &first};
             launch(e, e->blas_gather, "gather experts", GRID(m.cols, 128), n, group, 128, 1, gather);
+            if (profile) mark(e, PROFILE_EXPERT_GATHER);
             BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
                  m.rows, n, m.cols, &one, e->dequant, m.cols, (rocblas_stride)m.rows * m.cols,
                  e->blas_inputs, m.cols, (rocblas_stride)n * m.cols, &zero,
                  e->blas_outputs, m.rows, (rocblas_stride)n * m.rows, group));
+            if (profile) mark(e, PROFILE_EXPERT_GEMM);
             void *scatter[] = {&out, &e->blas_outputs, &m, &order, &counts, &pairs, &batch, &n, &first};
             launch(e, e->blas_scatter, "scatter experts", GRID(out_width, 128), n, group, 128, 1, scatter);
+            if (profile) {
+                mark(e, PROFILE_EXPERT_SCATTER);
+                profile->expert_rows_padded += (size_t)group * n;
+                for (int i = 0; i < group; ++i) {
+                    int count = e->blas_counts[e->blas_order[at + i]] - first;
+                    if (count > 0) profile->expert_rows += min_i(count, n);
+                }
+            }
         }
     }
 }
@@ -1159,9 +1189,11 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         fail("Expected a wave32 gfx1030-compatible GPU");
     fprintf(stderr, "GPU %s (%s)\n", prop.name, prop.gcnArchName);
     HIP(hipStreamCreateWithFlags(&e->stream, hipStreamNonBlocking));
-    if (getenv("INK_PROFILE")) {
+    bool detail_experts = getenv("INK_PROFILE_EXPERTS") != nullptr;
+    if (getenv("INK_PROFILE") || detail_experts) {
         e->profile = allocate(1, sizeof *e->profile);
-        for (int i = 0; i < profile_marks; ++i) HIP(hipEventCreate(&e->profile->event[i]));
+        e->profile->detail_experts = detail_experts;
+        reserve_profile_marks(e->profile, profile_marks);
     }
 #ifdef INK_ROCBLAS
     if (blas_prefill && batch >= 128) {
@@ -1321,12 +1353,18 @@ void engine_profile_window(Engine *e, const char *phase, int start, int count) {
     Profile *p = e->profile;
     if (!p) return;
     const char *labels[] = {"other", "qkvr", "sliding-attention", "global-attention",
-                            "attention-output", "router", "experts"};
+                            "attention-output", "router", "experts",
+                            "expert-unpack", "expert-gather", "expert-gemm", "expert-scatter"};
     fprintf(stderr, "GPU profile %s [%d,%d) ms", phase, start, start + count);
-    for (int i = 0; i < PROFILE_COUNT; ++i) {
+    int categories = p->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
+    for (int i = 0; i < categories; ++i) {
         double total = p->total[0][i] + p->total[1][i];
         fprintf(stderr, " %s=%.3f", labels[i], total - p->reported[i]);
         p->reported[i] = total;
+    }
+    if (p->expert_rows_padded) {
+        fprintf(stderr, " expert-rows=%zu/%zu", p->expert_rows, p->expert_rows_padded);
+        p->expert_rows = p->expert_rows_padded = 0;
     }
     fputc('\n', stderr);
 }
@@ -1336,15 +1374,18 @@ void engine_close(Engine *e) {
     if (e->profile) {
         const char *labels[] = {"other", "QKVR projections/norms", "sliding attention scores",
                                 "global attention scores", "attention gate/output",
-                                "router", "expert projections/activation"};
+                                "router", "expert projections/activation", "expert unpack",
+                                "expert gather", "expert GEMM", "expert scatter"};
+        int categories = e->profile->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
         for (int kind = 0; kind < 2; ++kind) {
             unsigned batches = e->profile->batches[kind];
             if (!batches) continue;
-            for (int i = 0; i < PROFILE_COUNT; ++i)
+            for (int i = 0; i < categories; ++i)
                 fprintf(stderr, "GPU profile %s, %s %.3f ms/batch\n", kind ? "single" : "prefill",
                         labels[i], e->profile->total[kind][i] / batches);
         }
-        for (int i = 0; i < profile_marks; ++i) HIP(hipEventDestroy(e->profile->event[i]));
+        for (unsigned i = 0; i < e->profile->capacity; ++i) HIP(hipEventDestroy(e->profile->marks[i].event));
+        free(e->profile->marks);
         free(e->profile);
     }
     if (e->record_experts) {

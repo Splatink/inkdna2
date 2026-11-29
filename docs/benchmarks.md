@@ -567,3 +567,32 @@ cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-prefill.c \
   -lamdhip64 -lm -o "$work/bench-q8-prefill"
 "$work/bench-q8-prefill" "$work/baseline/build/kernels.co" build/kernels.co
 ```
+
+### rocBLAS expert stages at 64K
+
+`INK_PROFILE_EXPERTS=1` adds stream timing around each rocBLAS
+expert weight unpack, input gather, GEMM, and output scatter.
+Use the 1,984-token batch and fixed-ID command above with the
+sixteen-query kernel and this environment setting. The profiler
+also counts valid routed rows and rows submitted to GEMM across
+both projections. Profiled timings include host submission gaps
+between events. Use runs without profiling for throughput comparisons.
+
+The DASLab run started from empty context with 65,408 prompt
+tokens, 128 forced decode steps, global Q8_0 and sliding FP32 KV.
+It kept 10,001 MiB of weights in VRAM. Each global visit started
+with 275 device positions and 65,261 mapped positions, backed by a
+shared 135 MiB staging buffer.
+
+| Prompt positions | Unpack | Gather | GEMM | Scatter | All expert work | Valid / submitted rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0–1,984 | 0.733 s | 0.083 s | 2.317 s | 0.079 s | 3.242 s | 1,523,712 / 1,820,160 |
+| 19,840–21,824 | 0.759 s | 0.084 s | 2.327 s | 0.079 s | 3.277 s | 1,523,712 / 1,789,648 |
+| 61,504–63,488 | 0.766 s | 0.084 s | 2.327 s | 0.079 s | 3.284 s | 1,523,712 / 1,774,784 |
+| 63,488–65,408 | 0.765 s | 0.081 s | 2.287 s | 0.077 s | 3.238 s | 1,474,560 / 1,714,176 |
+
+GEMM accounts for about 71% of expert time and unpacking for
+another 23%. Padding accounts for about 14–16% of submitted rows
+in these windows. The total includes expert reduction and
+convolution outside the four individually timed stages.
+[Full expert-stage profile](results/rdna2-daslab-q8-expert-stages-64k.txt)
