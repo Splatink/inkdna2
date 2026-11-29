@@ -7,9 +7,9 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-First-run setup and the API server dashboard are implemented. The
-[session checkpoint](#session-checkpoint) records the current 64K baseline
-and the remaining prefill target.
+The next milestone is the [ncurses dashboard redesign](#next-milestone-ncurses-dashboard).
+The [session checkpoint](#session-checkpoint) records the current 64K
+baseline and the remaining prefill target.
 
 ```sh
 ./build.sh
@@ -21,7 +21,7 @@ and the remaining prefill target.
 The quant verifier requires a built original InkDNA reference checkout
 (configurable with `INK_REF`). See [README.md](README.md) for presets.
 
-## First-run setup and terminal UI
+## Current API serving baseline
 
 First-run model setup is implemented in `inkdna`. It reuses the default
 GGUF, fetches the pinned DASLab file when missing, and verifies its
@@ -31,7 +31,41 @@ Run `inkdna` or `inkdna serve` for OpenAI and Anthropic clients on port
 telemetry. The server binds loopback and any Tailscale IPv4 and IPv6
 addresses present on `tailscale0` at startup. The binary embeds the HIP
 kernels and also provides `prompt`, `bench`, `tokenize` and `test`.
+
+OpenAI Chat Completions and Responses, and Anthropic Messages, support
+streamed replies and client-side function tools. The
+[OpenCode example](opencode.json.example) uses Chat Completions at
+`http://127.0.0.1:3987/v1` with model ID `inkling-2-mini`. The API smoke
+test covers stream framing, tool round trips, and fresh context between
+requests. A live OpenCode run verified streamed reasoning and text.
 [API configuration and smoke tests](README.md#use-the-api)
+
+## Next milestone: ncurses dashboard
+
+Redesign the serve TUI as an ncurses dashboard with bordered panels.
+Start in [src/tui.c](src/tui.c) and reuse the hardware sampling in
+[src/telemetry.c](src/telemetry.c) and the request progress in
+[src/server.c](src/server.c).
+
+- Put server status, model name, listening addresses, and request counts
+  in an overview panel. Show active prefill or decode progress, context
+  use, batch size, and KV precision and placement in the inference panel.
+- Give CPU, RAM, GPU, and VRAM current readings and compact history graphs.
+  Plot prefill and decode rates separately in tokens/s. Label recent
+  samples and request averages clearly, and show unavailable telemetry
+  distinctly from zero.
+- Place important engine and server warnings and errors below the stats.
+  Include actionable messages such as failed listener binds, model load
+  failures, and GPU errors. Terminal mode currently redirects stderr to
+  `/dev/null` when it points at the terminal. Route important diagnostics
+  into the dashboard and preserve stderr logging in headless mode.
+  Ensure fatal errors remain readable after ncurses restores the terminal.
+- Keep the overview readable on small terminals and after resize. Verify
+  the idle view, active requests, the diagnostics panel, and Ctrl+C
+  shutdown in a PTY. Exercise a listener failure and check the same
+  diagnostic in headless mode. Run `python3 tests/test-api.py` against
+  the dashboard server to check that rendering and diagnostics coexist
+  with streaming and tool calls.
 
 ## Recorded baselines
 
