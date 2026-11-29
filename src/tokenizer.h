@@ -1,9 +1,13 @@
 #ifndef INK_TOKENIZER_H
 #define INK_TOKENIZER_H
+
 #include "gguf.h"
 
 typedef struct Tokenizer Tokenizer;
-typedef struct { int *data; size_t count, capacity; } Tokens;
+typedef struct {
+    int *data;
+    size_t count, capacity;
+} Tokens;
 
 Tokenizer *tokenizer_open(const Gguf *g);
 void tokenizer_close(Tokenizer *t);

@@ -6,10 +6,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { uint64_t pair; unsigned rank, token; } Merge;
-typedef struct { int token, prev, next; } Node;
-typedef struct { int left, right; unsigned rank, replacement; } Candidate;
-typedef struct { Candidate *items; size_t count, capacity; } Heap;
+typedef struct {
+    uint64_t pair;
+    unsigned rank, token;
+} Merge;
+
+typedef struct {
+    int token, prev, next;
+} Node;
+
+typedef struct {
+    int left, right;
+    unsigned rank, replacement;
+} Candidate;
+
+typedef struct {
+    Candidate *items;
+    size_t count, capacity;
+} Heap;
 
 struct Tokenizer {
     Text *encoded, *decoded;
@@ -25,7 +39,8 @@ struct Tokenizer {
 
 static uint64_t hash_text(const char *p, size_t n) {
     uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < n; ++i) h = (h ^ (uint8_t)p[i]) * 1099511628211ull;
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ (uint8_t)p[i]) * 1099511628211ull;
     return h;
 }
 
@@ -39,7 +54,8 @@ static uint64_t hash_pair(uint64_t x) {
 
 static size_t slots(size_t entries) {
     size_t n = 16;
-    while (n / 2 < entries) n *= 2;
+    while (n / 2 < entries)
+        n *= 2;
     return n;
 }
 
@@ -49,7 +65,8 @@ static unsigned *token_entry(const Tokenizer *t, Text piece) {
     unsigned entry;
     while ((entry = t->tokens[at])) {
         Text v = t->encoded[entry - 1];
-        if (v.size == piece.size && !memcmp(v.data, piece.data, piece.size)) break;
+        if (v.size == piece.size && !memcmp(v.data, piece.data, piece.size))
+            break;
         at = (at + 1) & mask;
     }
     return &t->tokens[at];
@@ -61,14 +78,16 @@ static int find_token(const Tokenizer *t, Text piece) {
 
 static int special_id(const Tokenizer *t, const char *text) {
     int id = find_token(t, (Text){text, strlen(text)});
-    if (id < 0) fail("Missing control token %s", text);
+    if (id < 0)
+        fail("Missing control token %s", text);
     return id;
 }
 
 static Merge *merge_entry(const Tokenizer *t, uint64_t pair) {
     size_t mask = t->merge_slots - 1;
     size_t at = hash_pair(pair) & mask;
-    while (t->merges[at].pair && t->merges[at].pair != pair) at = (at + 1) & mask;
+    while (t->merges[at].pair && t->merges[at].pair != pair)
+        at = (at + 1) & mask;
     return &t->merges[at];
 }
 
@@ -94,7 +113,8 @@ static void byte_map(Tokenizer *t, int reverse[512]) {
         char encoded[2];
         size_t size = encode_codepoint(cp, encoded);
         int id = find_token(t, (Text){encoded, size});
-        if (id < 0) fail("Missing byte token %u", c);
+        if (id < 0)
+            fail("Missing byte token %u", c);
         t->bytes[c] = id;
     }
 }
@@ -106,8 +126,7 @@ static Text decode_piece(Text input, const int reverse[512]) {
         uint8_t c = input.data[i++];
         unsigned cp = c;
         if (c >= 128) {
-            if (c < 0xc2 || c >= 0xc8 || i == input.size ||
-                ((uint8_t)input.data[i] & 0xc0) != 0x80) {
+            if (c < 0xc2 || c >= 0xc8 || i == input.size || ((uint8_t)input.data[i] & 0xc0) != 0x80) {
                 free(result);
                 return (Text){};
             }
@@ -130,24 +149,29 @@ static void read_merges(Tokenizer *t, GgufArray rules) {
     for (unsigned rank = 0; rules.count; ++rank) {
         Text line = gguf_array_text(&rules);
         const char *split = memchr(line.data, ' ', line.size);
-        if (!split || split == line.data || split == line.data + line.size - 1) continue;
+        if (!split || split == line.data || split == line.data + line.size - 1)
+            continue;
         Text left = {line.data, (size_t)(split - line.data)};
         Text right = {split + 1, line.size - left.size - 1};
         int a = find_token(t, left), b = find_token(t, right);
-        if (a < 0 || b < 0) continue;
+        if (a < 0 || b < 0)
+            continue;
         if (line.size > capacity) {
             char *next = realloc(joined, line.size);
-            if (!next) fail("Cannot allocate BPE merge buffer");
+            if (!next)
+                fail("Cannot allocate BPE merge buffer");
             joined = next;
             capacity = line.size;
         }
         memcpy(joined, left.data, left.size);
         memcpy(joined + left.size, right.data, right.size);
         int token = find_token(t, (Text){joined, line.size - 1});
-        if (token < 0) continue;
+        if (token < 0)
+            continue;
         uint64_t pair = pair_id(a, b);
         Merge *slot = merge_entry(t, pair);
-        if (!slot->pair) *slot = (Merge){pair, rank, token};
+        if (!slot->pair)
+            *slot = (Merge){pair, rank, token};
     }
     free(joined);
 }
@@ -160,7 +184,8 @@ Tokenizer *tokenizer_open(const Gguf *g) {
     Tokenizer *t = allocate(1, sizeof *t);
     GgufArray vocab = gguf_array(g, "tokenizer.ggml.tokens", 8);
     GgufArray types = gguf_array(g, "tokenizer.ggml.token_type", 5);
-    if (vocab.count != types.count || vocab.count > 1000000) fail("Invalid vocabulary size");
+    if (vocab.count != types.count || vocab.count > 1000000)
+        fail("Invalid vocabulary size");
     t->size = vocab.count;
     t->encoded = allocate(t->size, sizeof *t->encoded);
     t->decoded = allocate(t->size, sizeof *t->decoded);
@@ -172,13 +197,16 @@ Tokenizer *tokenizer_open(const Gguf *g) {
         t->encoded[i] = piece;
         t->types[i] = gguf_array_u32(&types);
         unsigned *entry = token_entry(t, piece);
-        if (!*entry) *entry = i + 1;
+        if (!*entry)
+            *entry = i + 1;
     }
     int reverse[512];
-    for (unsigned i = 0; i < 512; ++i) reverse[i] = -1;
+    for (unsigned i = 0; i < 512; ++i)
+        reverse[i] = -1;
     byte_map(t, reverse);
     for (unsigned i = 0; i < t->size; ++i)
-        if (t->types[i] == 1 || t->types[i] == 6) t->decoded[i] = decode_piece(t->encoded[i], reverse);
+        if (t->types[i] == 1 || t->types[i] == 6)
+            t->decoded[i] = decode_piece(t->encoded[i], reverse);
     read_merges(t, gguf_array(g, "tokenizer.ggml.merges", 8));
     t->eos = gguf_u32(g, "tokenizer.ggml.eos_token_id");
     t->eot = gguf_u32(g, "tokenizer.ggml.eot_token_id");
@@ -189,18 +217,22 @@ Tokenizer *tokenizer_open(const Gguf *g) {
         "\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
     int error;
     PCRE2_SIZE offset;
-    t->regex = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error, &offset, nullptr);
-    if (!t->regex) fail("Cannot compile tokenizer regex at %zu (%d)", offset, error);
+    t->regex = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error,
+                             &offset, nullptr);
+    if (!t->regex)
+        fail("Cannot compile tokenizer regex at %zu (%d)", offset, error);
     (void)pcre2_jit_compile(t->regex, PCRE2_JIT_COMPLETE);
     t->match = pcre2_match_data_create_from_pattern(t->regex, nullptr);
-    if (!t->match) fail("Cannot allocate tokenizer regex state");
+    if (!t->match)
+        fail("Cannot allocate tokenizer regex state");
     return t;
 }
 
 void tokenizer_close(Tokenizer *t) {
     pcre2_match_data_free(t->match);
     pcre2_code_free(t->regex);
-    for (unsigned i = 0; i < t->size; ++i) free((char *)t->decoded[i].data);
+    for (unsigned i = 0; i < t->size; ++i)
+        free((char *)t->decoded[i].data);
     free(t->encoded);
     free(t->decoded);
     free(t->types);
@@ -213,7 +245,8 @@ void tokens_push(Tokens *tokens, int token) {
     if (tokens->count == tokens->capacity) {
         size_t cap = tokens->capacity ? tokens->capacity * 2 : 256;
         int *next = realloc(tokens->data, cap * sizeof *next);
-        if (!next) fail("Cannot grow token sequence");
+        if (!next)
+            fail("Cannot grow token sequence");
         tokens->data = next;
         tokens->capacity = cap;
     }
@@ -225,7 +258,8 @@ static bool before(Candidate a, Candidate b) {
 }
 
 static void heap_push(Heap *h, Candidate value) {
-    if (h->count == h->capacity) fail("BPE heap capacity exceeded");
+    if (h->count == h->capacity)
+        fail("BPE heap capacity exceeded");
     size_t at = h->count++;
     while (at && before(value, h->items[(at - 1) / 2])) {
         h->items[at] = h->items[(at - 1) / 2];
@@ -240,8 +274,10 @@ static Candidate heap_pop(Heap *h) {
     size_t at = 0;
     while (at * 2 + 1 < h->count) {
         size_t child = at * 2 + 1;
-        if (child + 1 < h->count && before(h->items[child + 1], h->items[child])) ++child;
-        if (!before(h->items[child], tail)) break;
+        if (child + 1 < h->count && before(h->items[child + 1], h->items[child]))
+            ++child;
+        if (!before(h->items[child], tail))
+            break;
         h->items[at] = h->items[child];
         at = child;
     }
@@ -250,14 +286,17 @@ static Candidate heap_pop(Heap *h) {
 }
 
 static void consider(const Tokenizer *t, Heap *h, const Node *nodes, int left) {
-    if (left < 0 || nodes[left].next < 0) return;
+    if (left < 0 || nodes[left].next < 0)
+        return;
     int right = nodes[left].next;
     const Merge *rule = merge_entry(t, pair_id(nodes[left].token, nodes[right].token));
-    if (rule->pair) heap_push(h, (Candidate){left, right, rule->rank, rule->token});
+    if (rule->pair)
+        heap_push(h, (Candidate){left, right, rule->rank, rule->token});
 }
 
 static void encode_piece(const Tokenizer *t, Text input, Tokens *out) {
-    if (input.size > INT32_MAX / 3) fail("Tokenizer segment too large");
+    if (input.size > INT32_MAX / 3)
+        fail("Tokenizer segment too large");
     char local[512];
     char *encoded = input.size * 2 <= sizeof local ? local : allocate(2, input.size);
     size_t length = 0;
@@ -267,7 +306,8 @@ static void encode_piece(const Tokenizer *t, Text input, Tokens *out) {
         length += byte.size;
     }
     int direct = find_token(t, (Text){encoded, length});
-    if (encoded != local) free(encoded);
+    if (encoded != local)
+        free(encoded);
     if (direct >= 0) {
         tokens_push(out, direct);
         return;
@@ -275,22 +315,28 @@ static void encode_piece(const Tokenizer *t, Text input, Tokens *out) {
     Node *nodes = allocate(input.size, sizeof *nodes);
     Heap heap = {.items = allocate(input.size * 3, sizeof(Candidate)), .capacity = input.size * 3};
     for (int i = 0; i < (int)input.size; ++i)
-        nodes[i] = (Node){t->bytes[(uint8_t)input.data[i]], i - 1, i + 1 == (int)input.size ? -1 : i + 1};
-    for (int i = 0; i + 1 < (int)input.size; ++i) consider(t, &heap, nodes, i);
+        nodes[i] =
+            (Node){t->bytes[(uint8_t)input.data[i]], i - 1, i + 1 == (int)input.size ? -1 : i + 1};
+    for (int i = 0; i + 1 < (int)input.size; ++i)
+        consider(t, &heap, nodes, i);
     while (heap.count) {
         Candidate best = heap_pop(&heap);
         Node *left = &nodes[best.left], *right = &nodes[best.right];
-        if (left->token < 0 || left->next != best.right) continue;
+        if (left->token < 0 || left->next != best.right)
+            continue;
         const Merge *rule = merge_entry(t, pair_id(left->token, right->token));
-        if (!rule->pair || rule->rank != best.rank) continue;
+        if (!rule->pair || rule->rank != best.rank)
+            continue;
         left->token = best.replacement;
         left->next = right->next;
-        if (right->next >= 0) nodes[right->next].prev = best.left;
+        if (right->next >= 0)
+            nodes[right->next].prev = best.left;
         right->token = -1;
         consider(t, &heap, nodes, left->prev);
         consider(t, &heap, nodes, best.left);
     }
-    for (int i = 0; i >= 0; i = nodes[i].next) tokens_push(out, nodes[i].token);
+    for (int i = 0; i >= 0; i = nodes[i].next)
+        tokens_push(out, nodes[i].token);
     free(heap.items);
     free(nodes);
 }
@@ -300,10 +346,13 @@ void tokenizer_encode(Tokenizer *t, Text source, Tokens *out) {
         // An offset of zero validates the complete input. Later matches
         // start at already-validated codepoint boundaries.
         uint32_t flags = PCRE2_ANCHORED | (at ? PCRE2_NO_UTF_CHECK : 0);
-        int status = pcre2_match(t->regex, (PCRE2_SPTR)source.data, source.size, at, flags, t->match, nullptr);
-        if (status < 0) fail("Cannot tokenize UTF-8 at byte %zu (PCRE2 %d)", at, status);
+        int status =
+            pcre2_match(t->regex, (PCRE2_SPTR)source.data, source.size, at, flags, t->match, nullptr);
+        if (status < 0)
+            fail("Cannot tokenize UTF-8 at byte %zu (PCRE2 %d)", at, status);
         const PCRE2_SIZE *range = pcre2_get_ovector_pointer(t->match);
-        if (range[0] != at || range[1] <= at) fail("Tokenizer stopped at byte %zu", at);
+        if (range[0] != at || range[1] <= at)
+            fail("Tokenizer stopped at byte %zu", at);
         encode_piece(t, (Text){source.data + at, range[1] - at}, out);
         at = range[1];
     }
@@ -325,8 +374,10 @@ void tokenizer_chat(Tokenizer *t, Text prompt, const char *effort, Tokens *out) 
 }
 
 Text tokenizer_piece(const Tokenizer *t, int token, bool special) {
-    if (token < 0 || (size_t)token >= t->size) return (Text){};
-    if (t->decoded[token].data) return t->decoded[token];
+    if (token < 0 || (size_t)token >= t->size)
+        return (Text){};
+    if (t->decoded[token].data)
+        return t->decoded[token];
     return special ? t->encoded[token] : (Text){};
 }
 

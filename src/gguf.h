@@ -1,9 +1,19 @@
 #ifndef INK_GGUF_H
 #define INK_GGUF_H
+
 #include "common.h"
 
-typedef struct { const char *data; size_t size; } Text;
-typedef struct { Text name; uint32_t type; size_t offset; } GgufField;
+typedef struct {
+    const char *data;
+    size_t size;
+} Text;
+
+typedef struct {
+    Text name;
+    uint32_t type;
+    size_t offset;
+} GgufField;
+
 typedef struct {
     Text name;
     uint64_t shape[4];
@@ -11,6 +21,7 @@ typedef struct {
     size_t offset, row_bytes, bytes;
     const uint8_t *data;
 } Tensor;
+
 typedef struct {
     const uint8_t *data;
     size_t size;
@@ -19,6 +30,7 @@ typedef struct {
     Tensor *tensors;
     size_t tensor_count;
 } Gguf;
+
 typedef struct {
     const Gguf *model;
     size_t cursor, count;

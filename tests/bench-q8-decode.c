@@ -5,8 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HIP(call) do { hipError_t status = (call); if (status != hipSuccess) { \
-    fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(status)); exit(1); } } while (0)
+#define HIP(call) \
+    do { \
+        hipError_t status = (call); \
+        if (status != hipSuccess) { \
+            fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(status)); \
+            exit(1); \
+        } \
+    } while (0)
 
 static unsigned state = 123;
 static unsigned next(void) {
@@ -29,17 +35,22 @@ int main(int argc, char **argv) {
     const int positions = 65536;
     size_t bytes = (size_t)positions * kv_heads * q8_head_bytes;
     uint8_t *packed = malloc(bytes);
-    if (!packed) return 1;
+    if (!packed)
+        return 1;
     for (size_t i = 0; i < bytes; i += 34) {
         packed[i] = 0;
         packed[i + 1] = 0x24;
         // Each Q8_0 block uses an exact FP16 scale and deterministic signed codes.
-        for (int j = 2; j < 34; ++j) packed[i + j] = (uint8_t)(next() % 255 - 127);
+        for (int j = 2; j < 34; ++j)
+            packed[i + j] = (uint8_t)(next() % 255 - 127);
     }
     float q[heads * head_dim], r[heads * relative], table[extent * relative], sink[heads] = {};
-    for (int i = 0; i < heads * head_dim; ++i) q[i] = ((int)(next() % 255) - 127) / 127.f;
-    for (int i = 0; i < heads * relative; ++i) r[i] = ((int)(next() % 255) - 127) / 127.f;
-    for (int i = 0; i < extent * relative; ++i) table[i] = ((int)(next() % 255) - 127) / 255.f;
+    for (int i = 0; i < heads * head_dim; ++i)
+        q[i] = ((int)(next() % 255) - 127) / 127.f;
+    for (int i = 0; i < heads * relative; ++i)
+        r[i] = ((int)(next() % 255) - 127) / 127.f;
+    for (int i = 0; i < extent * relative; ++i)
+        table[i] = ((int)(next() % 255) - 127) / 255.f;
     HIP(hipInit(0));
     Cache cache = {upload(packed, bytes), nullptr, positions, positions, 0, true};
     free(packed);
@@ -60,7 +71,8 @@ int main(int argc, char **argv) {
     HIP(hipEventCreate(&start));
     HIP(hipEventCreate(&stop));
     float *a = malloc(count * sizeof(float)), *b = malloc(count * sizeof(float));
-    if (!a || !b) return 1;
+    if (!a || !b)
+        return 1;
     int spans[] = {128, 160, 192, 224, 256, 320, 384, 512};
     // Each candidate sees the same packed KV and query. The first trial
     // includes startup effects, so report each trial separately.
@@ -74,8 +86,10 @@ int main(int argc, char **argv) {
             void *finish[] = {&target, &partial, &splits};
             HIP(hipEventRecord(start, nullptr));
             for (int i = 0; i < 32; ++i) {
-                HIP(hipModuleLaunchKernel(read, kv_heads, 1, splits, wave, 1, 1, 0, nullptr, args, nullptr));
-                HIP(hipModuleLaunchKernel(merge, heads, 1, 1, head_dim, 1, 1, splits * sizeof(float), nullptr, finish, nullptr));
+                HIP(hipModuleLaunchKernel(read, kv_heads, 1, splits, wave, 1, 1, 0, nullptr, args,
+                                          nullptr));
+                HIP(hipModuleLaunchKernel(merge, heads, 1, 1, head_dim, 1, 1, splits * sizeof(float),
+                                          nullptr, finish, nullptr));
             }
             HIP(hipEventRecord(stop, nullptr));
             HIP(hipEventSynchronize(stop));
@@ -86,7 +100,8 @@ int main(int argc, char **argv) {
             double max = 0, sse = 0;
             for (size_t i = 0; i < count; ++i) {
                 double diff = baseline ? 0 : a[i] - b[i];
-                if (!isfinite(a[i]) || (!baseline && !isfinite(b[i]))) return 2;
+                if (!isfinite(a[i]) || (!baseline && !isfinite(b[i])))
+                    return 2;
                 max = fmax(max, fabs(diff));
                 sse += diff * diff;
             }
@@ -97,7 +112,8 @@ int main(int argc, char **argv) {
     HIP(hipEventDestroy(stop));
     HIP(hipModuleUnload(module));
     void *buffers[] = {cache.device, query, rel, bias, sinks, position, out[0], out[1], partial};
-    for (size_t i = 0; i < sizeof buffers / sizeof *buffers; ++i) HIP(hipFree(buffers[i]));
+    for (size_t i = 0; i < sizeof buffers / sizeof *buffers; ++i)
+        HIP(hipFree(buffers[i]));
     free(a);
     free(b);
 }

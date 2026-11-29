@@ -5,8 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HIP(call) do { hipError_t status = (call); if (status != hipSuccess) { \
-    fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(status)); exit(1); } } while (0)
+#define HIP(call) \
+    do { \
+        hipError_t status = (call); \
+        if (status != hipSuccess) { \
+            fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(status)); \
+            exit(1); \
+        } \
+    } while (0)
 
 static unsigned state = 123;
 static unsigned next(void) {
@@ -27,14 +33,22 @@ int main(int argc, char **argv) {
         return 1;
     }
     const int tile[] = {query_tile, q8_query_tile};
-    enum { positions = 65536, queries = 128, chunk = 1024, trials = 3, prefix_rows = 275 };
+    enum {
+        positions = 65536,
+        queries = 128,
+        chunk = 1024,
+        trials = 3,
+        prefix_rows = 275
+    };
     size_t bytes = (size_t)positions * kv_heads * q8_head_bytes;
     uint8_t *packed = malloc(bytes);
-    if (!packed) return 1;
+    if (!packed)
+        return 1;
     for (size_t i = 0; i < bytes; i += 34) {
         packed[i] = (uint8_t)next();
         packed[i + 1] = 0x22 + next() % 6;
-        for (int j = 2; j < 34; ++j) packed[i + j] = (uint8_t)(next() % 255 - 127);
+        for (int j = 2; j < 34; ++j)
+            packed[i + j] = (uint8_t)(next() % 255 - 127);
     }
     HIP(hipInit(0));
     Cache cache = {upload(packed, bytes), nullptr, positions, positions, 0, true};
@@ -43,24 +57,34 @@ int main(int argc, char **argv) {
     size_t prefix_pitch = (size_t)prefix_rows * q8_head_bytes;
     void *prefix;
     HIP(hipMalloc(&prefix, kv_heads * prefix_pitch));
-    HIP(hipMemcpy2D(prefix, prefix_pitch, cache.device, cache_pitch, prefix_pitch, kv_heads, hipMemcpyDeviceToDevice));
+    HIP(hipMemcpy2D(prefix, prefix_pitch, cache.device, cache_pitch, prefix_pitch, kv_heads,
+                    hipMemcpyDeviceToDevice));
     // Keep the staged tail pitched like the full device allocation. Its
     // physical pitch intentionally differs from its logical row count.
-    Cache split_cache = {prefix, (uint8_t *)cache.device + prefix_pitch, positions, prefix_rows, positions, true};
-    enum { elements = queries * heads * head_dim };
+    Cache split_cache = {
+        prefix, (uint8_t *)cache.device + prefix_pitch, positions, prefix_rows, positions, true};
+    enum {
+        elements = queries * heads * head_dim
+    };
     float *q = malloc(elements * sizeof(float));
     float *a = malloc(elements * sizeof(float)), *b = malloc(elements * sizeof(float));
-    if (!q || !a || !b) return 1;
+    if (!q || !a || !b)
+        return 1;
     float r[queries * heads * relative], table[extent * relative], sink[queries * heads];
-    for (int i = 0; i < elements; ++i) q[i] = ((int)(next() % 255) - 127) / 127.f;
-    for (int i = 0; i < queries * heads * relative; ++i) r[i] = ((int)(next() % 255) - 127) / 127.f;
-    for (int i = 0; i < extent * relative; ++i) table[i] = ((int)(next() % 255) - 127) / 255.f;
-    for (int i = 0; i < queries * heads; ++i) sink[i] = ((int)(next() % 255) - 127) / 43.f;
+    for (int i = 0; i < elements; ++i)
+        q[i] = ((int)(next() % 255) - 127) / 127.f;
+    for (int i = 0; i < queries * heads * relative; ++i)
+        r[i] = ((int)(next() % 255) - 127) / 127.f;
+    for (int i = 0; i < extent * relative; ++i)
+        table[i] = ((int)(next() % 255) - 127) / 255.f;
+    for (int i = 0; i < queries * heads; ++i)
+        sink[i] = ((int)(next() % 255) - 127) / 43.f;
     float *query = upload(q, elements * sizeof(float)), *rel = upload(r, sizeof r);
     float *bias = upload(table, sizeof table), *sinks = upload(sink, sizeof sink);
     int initial = 0, *position = upload(&initial, sizeof initial), offset = 0;
     float *out, *partial;
-    HIP(hipMalloc((void **)&partial, (size_t)queries * heads * (positions / chunk) * part_size * sizeof(float)));
+    HIP(hipMalloc((void **)&partial,
+                  (size_t)queries * heads * (positions / chunk) * part_size * sizeof(float)));
     HIP(hipMalloc((void **)&out, elements * sizeof(float)));
     hipModule_t module[2];
     hipFunction_t read[2], merge;
@@ -72,17 +96,19 @@ int main(int argc, char **argv) {
     hipEvent_t start, stop;
     HIP(hipEventCreate(&start));
     HIP(hipEventCreate(&stop));
-    const struct { int previous, batch; bool split; } setups[] = {
-        {251, 71, true}, {1019, 9, false}, {1919, 128, false},
-        {32768, 128, false}, {65408, 128, false}, {65408, 128, true}
-    };
+    const struct {
+        int previous, batch;
+        bool split;
+    } setups[] = {{251, 71, true},     {1019, 9, false},    {1919, 128, false},
+                  {32768, 128, false}, {65408, 128, false}, {65408, 128, true}};
     for (size_t s = 0; s < sizeof setups / sizeof *setups; ++s) {
         int pos = setups[s].previous, batch = setups[s].batch, split_span = chunk;
         Cache active = setups[s].split ? split_cache : cache;
         size_t output_count = (size_t)batch * heads * head_dim;
         int splits = (pos + batch + chunk - 1) / chunk;
         HIP(hipMemcpy(position, &pos, sizeof pos, hipMemcpyHostToDevice));
-        void *args[] = {&partial, &active, &query, &rel, &bias, &sinks, &position, &offset, &batch, &split_span};
+        void *args[] = {&partial, &active,   &query,  &rel,   &bias,
+                        &sinks,   &position, &offset, &batch, &split_span};
         void *finish[] = {&out, &partial, &splits};
         float *host[2] = {a, b};
         printf("prior %5d, batch %3d, %s cache\n", pos, batch, setups[s].split ? "split" : "resident");
@@ -92,8 +118,8 @@ int main(int argc, char **argv) {
                 int i = (trial + j) % 2;
                 HIP(hipEventRecord(start, nullptr));
                 for (int rep = 0; rep < 5; ++rep) {
-                    HIP(hipModuleLaunchKernel(read[i], kv_heads, (batch + tile[i] - 1) / tile[i], splits,
-                                              tile[i] * wave, 1, 1, 0, nullptr, args, nullptr));
+                    HIP(hipModuleLaunchKernel(read[i], kv_heads, (batch + tile[i] - 1) / tile[i],
+                                              splits, tile[i] * wave, 1, 1, 0, nullptr, args, nullptr));
                     HIP(hipModuleLaunchKernel(merge, batch * heads, 1, 1, head_dim, 1, 1,
                                               splits * sizeof(float), nullptr, finish, nullptr));
                 }
@@ -104,19 +130,23 @@ int main(int argc, char **argv) {
             }
             double max = 0;
             for (size_t i = 0; i < output_count; ++i) {
-                if (!isfinite(a[i]) || !isfinite(b[i])) return 2;
+                if (!isfinite(a[i]) || !isfinite(b[i]))
+                    return 2;
                 max = fmax(max, fabs(a[i] - b[i]));
             }
-            printf("trial %d: baseline %.3f ms, candidate %.3f ms, max delta %.9g\n",
-                   trial + 1, ms[0] / 5, ms[1] / 5, max);
-            if (memcmp(a, b, output_count * sizeof(float))) return 3;
+            printf("trial %d: baseline %.3f ms, candidate %.3f ms, max delta %.9g\n", trial + 1,
+                   ms[0] / 5, ms[1] / 5, max);
+            if (memcmp(a, b, output_count * sizeof(float)))
+                return 3;
         }
     }
     HIP(hipEventDestroy(start));
     HIP(hipEventDestroy(stop));
-    for (int i = 0; i < 2; ++i) HIP(hipModuleUnload(module[i]));
+    for (int i = 0; i < 2; ++i)
+        HIP(hipModuleUnload(module[i]));
     void *buffers[] = {cache.device, prefix, query, rel, bias, sinks, position, out, partial};
-    for (size_t i = 0; i < sizeof buffers / sizeof *buffers; ++i) HIP(hipFree(buffers[i]));
+    for (size_t i = 0; i < sizeof buffers / sizeof *buffers; ++i)
+        HIP(hipFree(buffers[i]));
     free(q);
     free(a);
     free(b);

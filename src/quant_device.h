@@ -15,8 +15,10 @@ __device__ inline float f16(const uint8_t *p) {
 }
 
 __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
-    if (Type == 0) return ((const float *)p)[i];
-    if (Type == 30) return __uint_as_float(unsigned(((const uint16_t *)p)[i]) << 16);
+    if (Type == 0)
+        return ((const float *)p)[i];
+    if (Type == 30)
+        return __uint_as_float(unsigned(((const uint16_t *)p)[i]) << 16);
     if (Type == 8) {
         p += (i / 32) * 34;
         return f16(p) * int(((int8_t)p[2 + i % 32]));
@@ -53,18 +55,26 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
             unsigned e = p[group];
             shift = i % 16 / 8 * 4;
             byte = p[4 + group * 8 + i % 8];
-            if (e == 0x7f) return 0;
+            if (e == 0x7f)
+                return 0;
             unsigned exponent = (e >> 3) & 15;
             unsigned fraction = e & 7;
-            float d = exponent ? __uint_as_float((exponent + 119) << 23 | fraction << 20) : fraction * (1.0f / 1024);
+            float d = exponent ? __uint_as_float((exponent + 119) << 23 | fraction << 20)
+                               : fraction * (1.0f / 1024);
             return d * kvalues_fp4[(byte >> shift) & 15];
         }
         return __uint_as_float(scale) * kvalues_fp4[(byte >> shift) & 15];
     }
     if (Type != 0 && Type != 30 && Type != 8 && Type != 42 && Type != 39 && Type != 40) {
-        const int bytes = Type == 12 ? 144 : Type == 13 ? 176 : Type == 14 ? 210 :
-            Type == 16 ? 66 : Type == 17 ? 74 : Type == 18 ? 98 : Type == 19 ? 50 :
-            Type == 22 ? 82 : 136;
+        const int bytes = Type == 12   ? 144
+                          : Type == 13 ? 176
+                          : Type == 14 ? 210
+                          : Type == 16 ? 66
+                          : Type == 17 ? 74
+                          : Type == 18 ? 98
+                          : Type == 19 ? 50
+                          : Type == 22 ? 82
+                                       : 136;
         p += (i / 256) * bytes;
         i %= 256;
         int group = i / 32;
@@ -73,7 +83,8 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
             int a = group < 4 ? s[group] & 63 : (s[group + 4] & 15) | ((s[group - 4] >> 6) << 4);
             int b = group < 4 ? s[group + 4] & 63 : (s[group + 4] >> 4) | ((s[group] >> 6) << 4);
             int q = (p[(Type == 12 ? 16 : 48) + i / 64 * 32 + i % 32] >> (group % 2 * 4)) & 15;
-            if (Type == 13) q |= ((p[16 + i % 32] >> group) & 1) << 4;
+            if (Type == 13)
+                q |= ((p[16 + i % 32] >> group) & 1) << 4;
             return (f16(p) * a) * q - f16(p + 2) * b;
         }
         if (Type == 14) {
@@ -82,7 +93,8 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
             return (f16(p + 208) * int(((int8_t)p[192 + i / 16]))) * (q - 32);
         }
         if (Type == 23) {
-            int scale = ((p[4 + group / 2] >> (4 * (group % 2))) & 15) | ((u16(p + 2) >> (2 * group) & 3) << 4);
+            int scale =
+                ((p[4 + group / 2] >> (4 * (group % 2))) & 15) | ((u16(p + 2) >> (2 * group) & 3) << 4);
             int q = (p[8 + group * 16 + i % 16] >> (i % 32 / 16 * 4)) & 15;
             return (f16(p) * (scale - 32)) * kvalues_iq4nl[q];
         }
@@ -101,8 +113,10 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
                 unsigned packed = u32(p + (Type == 16 ? 6 + 8 * group : 66 + 4 * group));
                 scale = packed >> 28;
                 signs = ksigns_iq2xs[(packed >> (7 * (sub % 4))) & 127];
-                if (Type == 16) q = (iq2xxs_grid[p[2 + 8 * group + sub % 4]] >> (8 * pos)) & 255;
-                else q = (iq3xxs_grid[p[2 + i / 4]] >> (8 * (i % 4))) & 255;
+                if (Type == 16)
+                    q = (iq2xxs_grid[p[2 + 8 * group + sub % 4]] >> (8 * pos)) & 255;
+                else
+                    q = (iq3xxs_grid[p[2 + i / 4]] >> (8 * (i % 4))) & 255;
             }
             if (Type == 17) {
                 unsigned packed = u16(p + 2 + sub * 2);
@@ -116,12 +130,12 @@ __device__ __forceinline__ float decode(int Type, const uint8_t *p, int i) {
                 signs = p[34 + sub];
                 q = (iq2s_grid[index] >> (8 * pos)) & 255;
             }
-            return (f16(p) * (0.5f + scale) * (Type == 18 ? 0.5f : 0.25f)) * q * ((signs >> pos & 1) ? -1.f : 1.f);
+            return (f16(p) * (0.5f + scale) * (Type == 18 ? 0.5f : 0.25f)) * q *
+                   ((signs >> pos & 1) ? -1.f : 1.f);
         }
     }
     return 0;
 }
-
 
 // Decode one contiguous octet. Quantization metadata is shared within
 // each octet, so the matrix kernels load it once instead of once per lane.
@@ -131,13 +145,15 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         const float scale = f16(p);
         p += 2 + column % 32;
         #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = scale * (int8_t)p[j];
+        for (int j = 0; j < 8; ++j)
+            out[j] = scale * (int8_t)p[j];
     } else if (type == 42) {
         const uint8_t *p = row + column / 64 * 18;
         const unsigned packed = u16(p + 2 + column % 64 / 4);
         const float scale = f16(p);
         #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = scale * ((int)(packed >> (2 * j) & 3) - 1);
+        for (int j = 0; j < 8; ++j)
+            out[j] = scale * ((int)(packed >> (2 * j) & 3) - 1);
     } else if (type == 19) {
         const uint8_t *p = row + column / 256 * 50;
         const int sub = column % 256 / 8;
@@ -146,7 +162,8 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         const float scale = f16(p) * (2 * ((high >> 12) & 7) + 1);
         const float delta = high & 0x8000 ? -0.125f : 0.125f;
         #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = scale * ((int8_t)(code >> (8 * j)) + delta);
+        for (int j = 0; j < 8; ++j)
+            out[j] = scale * ((int8_t)(code >> (8 * j)) + delta);
     } else if (type == 16 || type == 17 || type == 18 || type == 22) {
         const int block_bytes = type == 16 ? 66 : type == 17 ? 74 : type == 18 ? 98 : 82;
         const uint8_t *p = row + column / 256 * block_bytes;
@@ -158,8 +175,10 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
             const unsigned packed = u32(p + (type == 16 ? 6 + 8 * group : 66 + 4 * group));
             scale = packed >> 28;
             signs = ksigns_iq2xs[(packed >> (7 * (sub % 4))) & 127];
-            if (type == 16) code = iq2xxs_grid[p[2 + 8 * group + sub % 4]];
-            else code = iq3xxs_grid[p[2 + sub * 2]] | (uint64_t)iq3xxs_grid[p[3 + sub * 2]] << 32;
+            if (type == 16)
+                code = iq2xxs_grid[p[2 + 8 * group + sub % 4]];
+            else
+                code = iq3xxs_grid[p[2 + sub * 2]] | (uint64_t)iq3xxs_grid[p[3 + sub * 2]] << 32;
         } else if (type == 17) {
             const unsigned packed = u16(p + 2 + sub * 2);
             scale = (p[66 + group] >> (4 * (sub / 2 % 2))) & 15;
@@ -181,10 +200,10 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         const uint8_t *p = row + column / 256 * (type == 12 ? 144 : 176);
         const int i = column % 256, group = i / 32;
         const uint8_t *scales = p + 4;
-        const int a = group < 4 ? scales[group] & 63 :
-            (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4);
-        const int b = group < 4 ? scales[group + 4] & 63 :
-            (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4);
+        const int a =
+            group < 4 ? scales[group] & 63 : (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4);
+        const int b =
+            group < 4 ? scales[group + 4] & 63 : (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4);
         const float scale = f16(p) * a;
         const float min = f16(p + 2) * b;
         const int offset = (type == 12 ? 16 : 48) + i / 64 * 32 + i % 32;
@@ -192,7 +211,8 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         #pragma unroll
         for (int j = 0; j < 8; ++j) {
             int q = (p[offset + j] >> shift) & 15;
-            if (type == 13) q |= ((p[16 + i % 32 + j] >> group) & 1) << 4;
+            if (type == 13)
+                q |= ((p[16 + i % 32 + j] >> group) & 1) << 4;
             out[j] = scale * q - min;
         }
     } else if (type == 14) {
@@ -220,15 +240,18 @@ __device__ __forceinline__ void decode_octet(int type, const uint8_t *row, int c
         } else {
             const int group = column % 64 / 16;
             const unsigned e = p[group], exponent = (e >> 3) & 15, fraction = e & 7;
-            scale = e == 0x7f ? 0 : exponent ?
-                __uint_as_float((exponent + 119) << 23 | fraction << 20) : fraction * (1.0f / 1024);
+            scale = e == 0x7f  ? 0
+                    : exponent ? __uint_as_float((exponent + 119) << 23 | fraction << 20)
+                               : fraction * (1.0f / 1024);
             shift = column % 16 / 8 * 4;
             offset = 4 + group * 8;
         }
         #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = scale * kvalues_fp4[p[offset + j] >> shift & 15];
+        for (int j = 0; j < 8; ++j)
+            out[j] = scale * kvalues_fp4[p[offset + j] >> shift & 15];
     } else {
         #pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = decode(type, row, column + j);
+        for (int j = 0; j < 8; ++j)
+            out[j] = decode(type, row, column + j);
     }
 }

@@ -16,6 +16,7 @@ void fail(const char *format, ...) {
 
 void *allocate(size_t count, size_t size) {
     void *memory = calloc(count, size);
-    if (!memory && count && size) fail("Cannot allocate host memory");
+    if (!memory && count && size)
+        fail("Cannot allocate host memory");
     return memory;
 }

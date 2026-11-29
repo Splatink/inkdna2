@@ -10,22 +10,42 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { float *base; size_t used, limit; } Arena;
+typedef struct {
+    float *base;
+    size_t used, limit;
+} Arena;
 
 enum {
-    PROFILE_MISC, PROFILE_ATTN_PROJECTIONS, PROFILE_ATTN_SLIDING, PROFILE_ATTN_GLOBAL,
-    PROFILE_ATTN_OUTPUT, PROFILE_ROUTING, PROFILE_EXPERTS,
-    PROFILE_EXPERT_UNPACK, PROFILE_EXPERT_GATHER, PROFILE_EXPERT_GEMM, PROFILE_EXPERT_SCATTER, PROFILE_COUNT
+    PROFILE_MISC,
+    PROFILE_ATTN_PROJECTIONS,
+    PROFILE_ATTN_SLIDING,
+    PROFILE_ATTN_GLOBAL,
+    PROFILE_ATTN_OUTPUT,
+    PROFILE_ROUTING,
+    PROFILE_EXPERTS,
+    PROFILE_EXPERT_UNPACK,
+    PROFILE_EXPERT_GATHER,
+    PROFILE_EXPERT_GEMM,
+    PROFILE_EXPERT_SCATTER,
+    PROFILE_COUNT
 };
+
 enum {
-    profile_marks = 400, attention_batch = 32, blas_attention_batch = 128, dense_unpack_limit = 3072 * 2304,
-    blas_expert_group = 4, blas_expert_tile = 1024, blas_expert_min_batch = 512,
-    blas_expert_alignment = 8, blas_expert_launch_rows = 64
+    profile_marks = 400,
+    attention_batch = 32,
+    blas_attention_batch = 128,
+    dense_unpack_limit = 3072 * 2304,
+    blas_expert_group = 4,
+    blas_expert_tile = 1024,
+    blas_expert_min_batch = 512,
+    blas_expert_alignment = 8,
+    blas_expert_launch_rows = 64
 };
 typedef struct {
     hipEvent_t event;
     unsigned label;
 } ProfileMark;
+
 typedef struct {
     ProfileMark *marks;
     unsigned capacity, used, batches[2];
@@ -33,7 +53,11 @@ typedef struct {
     size_t expert_rows, expert_rows_padded;
     double total[2][PROFILE_COUNT], reported[PROFILE_COUNT];
 } Profile;
-typedef struct { Matrix down, gain, forget; } Controller;
+
+typedef struct {
+    Matrix down, gain, forget;
+} Controller;
+
 typedef struct {
     bool sliding;
     Matrix q, k, v, o, gate, rel, sink, k_dynamic, v_dynamic;
@@ -44,18 +68,44 @@ typedef struct {
     const float *k_conv, *v_conv, *attn_conv, *ffn_conv, *router_bias;
     Controller controllers[4];
 } Layer;
+
 typedef struct {
     Cache cache;
     const void *host_tail;
     float *k_history, *v_history, *attn_history, *ffn_history;
 } SequenceLayer;
 
-#define KERNELS(X) \
-    X(stage_experts) X(embedding) X(norm) X(mix) X(control_input) X(control_single) X(control_output) X(convolve) X(save_history) \
-    X(add) X(gate_attention) X(route) X(combine) X(expert_output_single) X(save_kv) X(kv_single) X(expand_q8_kv) X(relative_scores) \
-    X(attention_parts) X(attention_decode_gqa) X(attention_decode_q8) X(attention_prefill) X(attention_prefill_q8_half) X(attention_merge) X(attention_merge_long)
+#define KERNELS(X)               \
+    X(stage_experts)             \
+    X(embedding)                 \
+    X(norm)                      \
+    X(mix)                       \
+    X(control_input)             \
+    X(control_single)            \
+    X(control_output)            \
+    X(convolve)                  \
+    X(save_history)              \
+    X(add)                       \
+    X(gate_attention)            \
+    X(route)                     \
+    X(combine)                   \
+    X(expert_output_single)      \
+    X(save_kv)                   \
+    X(kv_single)                 \
+    X(expand_q8_kv)              \
+    X(relative_scores)           \
+    X(attention_parts)           \
+    X(attention_decode_gqa)      \
+    X(attention_decode_q8)       \
+    X(attention_prefill)         \
+    X(attention_prefill_q8_half) \
+    X(attention_merge)           \
+    X(attention_merge_long)
+
 #define ENTRY(name) K_##name,
-enum { KERNELS(ENTRY) kernel_count };
+enum {
+    KERNELS(ENTRY) kernel_count
+};
 #undef ENTRY
 
 struct Engine {
@@ -85,7 +135,10 @@ struct Engine {
     int *position_gpu, *position_host;
     float *logits_host;
     hipFunction_t kernels[kernel_count], mat[4][43];
-    struct { void *ptr; bool mapped; } allocations[80];
+    struct {
+        void *ptr;
+        bool mapped;
+    } allocations[80];
     size_t allocation_count;
     Arena temporary, persistent;
     const uint8_t **device;
@@ -109,12 +162,14 @@ struct Engine {
 };
 
 static void hip_check(hipError_t error, const char *operation) {
-    if (error != hipSuccess) fail("%s: %s", operation, hipGetErrorString(error));
+    if (error != hipSuccess)
+        fail("%s: %s", operation, hipGetErrorString(error));
 }
 
 #ifdef INK_ROCBLAS
 static void blas_check(rocblas_status status, const char *call) {
-    if (status != rocblas_status_success) fail("%s: rocBLAS status %d", call, (int)status);
+    if (status != rocblas_status_success)
+        fail("%s: rocBLAS status %d", call, (int)status);
 }
 #define BLAS(call) blas_check((call), #call)
 #endif
@@ -122,16 +177,20 @@ static void blas_check(rocblas_status status, const char *call) {
 #define HIP(call) hip_check((call), #call)
 static void reserve_profile_marks(Profile *p, unsigned capacity) {
     ProfileMark *marks = realloc(p->marks, capacity * sizeof *marks);
-    if (!marks) fail("Cannot allocate GPU profile marks");
+    if (!marks)
+        fail("Cannot allocate GPU profile marks");
     p->marks = marks;
-    for (unsigned i = p->capacity; i < capacity; ++i) HIP(hipEventCreate(&marks[i].event));
+    for (unsigned i = p->capacity; i < capacity; ++i)
+        HIP(hipEventCreate(&marks[i].event));
     p->capacity = capacity;
 }
 
 static void mark(Engine *e, unsigned label) {
     Profile *p = e->profile;
-    if (!p) return;
-    if (p->used == p->capacity) reserve_profile_marks(p, p->capacity * 2);
+    if (!p)
+        return;
+    if (p->used == p->capacity)
+        reserve_profile_marks(p, p->capacity * 2);
     ProfileMark *current = &p->marks[p->used++];
     current->label = label;
     HIP(hipEventRecord(current->event, e->stream));
@@ -139,14 +198,16 @@ static void mark(Engine *e, unsigned label) {
 
 static void finish_profile_batch(Engine *e, int count) {
     Profile *p = e->profile;
-    if (!p) return;
+    if (!p)
+        return;
     unsigned single = count == 1;
     for (unsigned i = 1; i < p->used; ++i) {
         float ms;
         unsigned label = p->marks[i].label;
         HIP(hipEventElapsedTime(&ms, p->marks[i - 1].event, p->marks[i].event));
         p->total[single][label] += ms;
-        if (label >= PROFILE_EXPERT_UNPACK) p->total[single][PROFILE_EXPERTS] += ms;
+        if (label >= PROFILE_EXPERT_UNPACK)
+            p->total[single][PROFILE_EXPERTS] += ms;
     }
     ++p->batches[single];
     p->used = 0;
@@ -168,7 +229,8 @@ static void *keep_gpu(Engine *e, void *raw, bool mapped) {
         fail("GPU allocation table exhausted");
     e->allocations[e->allocation_count].ptr = raw;
     e->allocations[e->allocation_count++].mapped = mapped;
-    if (!mapped) return raw;
+    if (!mapped)
+        return raw;
     void *device;
     HIP(hipHostGetDevicePointer(&device, raw, 0));
     return device;
@@ -176,17 +238,23 @@ static void *keep_gpu(Engine *e, void *raw, bool mapped) {
 
 static void *gpu_memory(Engine *e, size_t bytes, bool mapped) {
     void *p = nullptr;
-    if (mapped) HIP(hipHostMalloc(&p, bytes, hipHostMallocMapped));
-    else HIP(hipMalloc(&p, bytes));
+    if (mapped)
+        HIP(hipHostMalloc(&p, bytes, hipHostMallocMapped));
+    else
+        HIP(hipMalloc(&p, bytes));
     return keep_gpu(e, p, mapped);
 }
 
 static void release_gpu(Engine *e, void *p) {
-    if (!p) return;
+    if (!p)
+        return;
     for (size_t i = 0; i < e->allocation_count; ++i) {
-        if (e->allocations[i].ptr != p) continue;
-        if (e->allocations[i].mapped) HIP(hipHostFree(p));
-        else HIP(hipFree(p));
+        if (e->allocations[i].ptr != p)
+            continue;
+        if (e->allocations[i].mapped)
+            HIP(hipHostFree(p));
+        else
+            HIP(hipFree(p));
         e->allocations[i] = e->allocations[--e->allocation_count];
         return;
     }
@@ -197,7 +265,8 @@ static void release_gpu(Engine *e, void *p) {
 
 static float *arena_get(Arena *a, size_t count) {
     count = (count + 63) & ~(size_t)63;
-    if (count > a->limit - a->used) fail("Scratch arena overflow");
+    if (count > a->limit - a->used)
+        fail("Scratch arena overflow");
     float *p = a->base + a->used;
     a->used += count;
     return p;
@@ -205,8 +274,12 @@ static float *arena_get(Arena *a, size_t count) {
 #define TEMP(count) arena_get(&e->temporary, (count))
 #define PERSIST(count) arena_get(&e->persistent, (count))
 
-static int min_i(int a, int b) { return a < b ? a : b; }
-static int physical_layer(int slot) { return slot < 24 ? slot : 6 + (slot - 24) % 12; }
+static int min_i(int a, int b) {
+    return a < b ? a : b;
+}
+static int physical_layer(int slot) {
+    return slot < 24 ? slot : 6 + (slot - 24) % 12;
+}
 
 static void get_kernel(Engine *e, hipFunction_t *fn, const char *name) {
     hip_check(hipModuleGetFunction(fn, e->module, name), name);
@@ -217,7 +290,7 @@ static void prepare_kernels(Engine *e, const char *path) {
 #define ENTRY(name) get_kernel(e, &e->kernels[K_##name], #name);
     KERNELS(ENTRY)
 #undef ENTRY
-    const int types[] = {0,8,12,13,14,16,17,18,19,20,21,22,23,30,39,40,42};
+    const int types[] = {0, 8, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 30, 39, 40, 42};
 #ifdef INK_ROCBLAS
     if (e->blas) {
         get_kernel(e, &e->blas_pack, "reorder_q");
@@ -247,7 +320,8 @@ static void prepare_kernels(Engine *e, const char *path) {
 }
 
 #ifdef INK_ROCBLAS
-static void project_experts_blas(Engine *e, Matrix m, const float *in, float *out, int batch, int stride) {
+static void project_experts_blas(Engine *e, Matrix m, const float *in, float *out, int batch,
+                                 int stride) {
     const float one = 1.f, zero = 0.f;
     const int *counts = e->counts, *pairs = e->pairs;
     int out_width = m.fused_situ ? inner : m.rows;
@@ -257,7 +331,8 @@ static void project_experts_blas(Engine *e, Matrix m, const float *in, float *ou
     rocblas_operation weight_op = transpose ? rocblas_operation_none : rocblas_operation_transpose;
     int weight_ld = transpose ? m.rows : m.cols;
     for (int at = 0, group; at < e->blas_experts; at += group) {
-        group = e->compact_experts ? e->blas_group_size[at] : min_i(blas_expert_group, e->blas_experts - at);
+        group = e->compact_experts ? e->blas_group_size[at]
+                                   : min_i(blas_expert_group, e->blas_experts - at);
         const int *order = e->blas_order_gpu + at;
         int population = e->blas_counts[e->blas_order[at]];
         void *unpack[] = {&m, &e->dequant, &order};
@@ -266,25 +341,33 @@ static void project_experts_blas(Engine *e, Matrix m, const float *in, float *ou
                    m.cols / tile, expert_unpack_threads, 1, unpack);
         else
             launch(e, e->unpack[m.type], "unpack experts", m.rows, group, 1, 128, 1, unpack);
-        if (profile) mark(e, PROFILE_EXPERT_UNPACK);
+        if (profile)
+            mark(e, PROFILE_EXPERT_UNPACK);
         for (int first = 0; first < population; first += blas_expert_tile) {
-            int n = GRID(min_i(blas_expert_tile, population - first), blas_expert_alignment) * blas_expert_alignment;
-            void *gather[] = {&e->blas_inputs, &in, &order, &counts, &pairs, &batch, &n, &m.cols, &stride, &first};
+            int n = GRID(min_i(blas_expert_tile, population - first), blas_expert_alignment) *
+                    blas_expert_alignment;
+            void *gather[] = {&e->blas_inputs, &in, &order,  &counts, &pairs,
+                              &batch,          &n,  &m.cols, &stride, &first};
             launch(e, e->blas_gather, "gather experts", GRID(m.cols, 128), n, group, 128, 1, gather);
-            if (profile) mark(e, PROFILE_EXPERT_GATHER);
-            BLAS(rocblas_sgemm_strided_batched(e->blas, weight_op, rocblas_operation_none,
-                 m.rows, n, m.cols, &one, e->dequant, weight_ld, (rocblas_stride)m.rows * m.cols,
-                 e->blas_inputs, m.cols, (rocblas_stride)n * m.cols, &zero,
-                 e->blas_outputs, m.rows, (rocblas_stride)n * m.rows, group));
-            if (profile) mark(e, PROFILE_EXPERT_GEMM);
+            if (profile)
+                mark(e, PROFILE_EXPERT_GATHER);
+            BLAS(rocblas_sgemm_strided_batched(e->blas, weight_op, rocblas_operation_none, m.rows, n,
+                                               m.cols, &one, e->dequant, weight_ld,
+                                               (rocblas_stride)m.rows * m.cols, e->blas_inputs, m.cols,
+                                               (rocblas_stride)n * m.cols, &zero, e->blas_outputs,
+                                               m.rows, (rocblas_stride)n * m.rows, group));
+            if (profile)
+                mark(e, PROFILE_EXPERT_GEMM);
             void *scatter[] = {&out, &e->blas_outputs, &m, &order, &counts, &pairs, &batch, &n, &first};
-            launch(e, e->blas_scatter, "scatter experts", GRID(out_width, 128), n, group, 128, 1, scatter);
+            launch(e, e->blas_scatter, "scatter experts", GRID(out_width, 128), n, group, 128, 1,
+                   scatter);
             if (profile) {
                 mark(e, PROFILE_EXPERT_SCATTER);
                 profile->expert_rows_padded += (size_t)group * n;
                 for (int i = 0; i < group; ++i) {
                     int count = e->blas_counts[e->blas_order[at + i]] - first;
-                    if (count > 0) profile->expert_rows += min_i(count, n);
+                    if (count > 0)
+                        profile->expert_rows += min_i(count, n);
                 }
             }
         }
@@ -316,11 +399,13 @@ static void plan_expert_groups(Engine *e) {
 }
 
 static void prepare_expert_blas(Engine *e) {
-    HIP(hipMemcpyAsync(e->blas_counts, e->counts, experts * sizeof(int), hipMemcpyDeviceToHost, e->stream));
+    HIP(hipMemcpyAsync(e->blas_counts, e->counts, experts * sizeof(int), hipMemcpyDeviceToHost,
+                       e->stream));
     HIP(hipStreamSynchronize(e->stream));
     e->blas_experts = 0;
     for (int expert = 0; expert < experts; ++expert) {
-        if (!e->blas_counts[expert]) continue;
+        if (!e->blas_counts[expert])
+            continue;
         int at = e->blas_experts++;
         while (at > 0 && e->blas_counts[e->blas_order[at - 1]] < e->blas_counts[expert]) {
             e->blas_order[at] = e->blas_order[at - 1];
@@ -328,7 +413,8 @@ static void prepare_expert_blas(Engine *e) {
         }
         e->blas_order[at] = expert;
     }
-    if (e->compact_experts) plan_expert_groups(e);
+    if (e->compact_experts)
+        plan_expert_groups(e);
     HIP(hipMemcpyAsync(e->blas_order_gpu, e->blas_order, e->blas_experts * sizeof(int),
                        hipMemcpyHostToDevice, e->stream));
 }
@@ -344,8 +430,8 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
         return;
     }
     size_t matrix_values = (size_t)m.rows * m.cols;
-    if (e->blas && n >= 128 && !routed && !m.scales &&
-        matrix_values >= 1024 * 1024 && matrix_values <= dense_unpack_limit) {
+    if (e->blas && n >= 128 && !routed && !m.scales && matrix_values >= 1024 * 1024 &&
+        matrix_values <= dense_unpack_limit) {
         const float *dense = (const float *)m.data;
         if (m.type != 0) {
             const int *order = nullptr;
@@ -354,22 +440,23 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
             dense = e->dequant;
         }
         const float one = 1.f, zero = 0.f;
-        BLAS(rocblas_sgemm(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-                          m.rows, n, m.cols, &one, dense, m.cols, in, m.cols, &zero, out, m.rows));
+        BLAS(rocblas_sgemm(e->blas, rocblas_operation_transpose, rocblas_operation_none, m.rows, n,
+                           m.cols, &one, dense, m.cols, in, m.cols, &zero, out, m.rows));
         return;
     }
 #endif
     if (routed && e->weight_stage && m.mapped_weights) {
         size_t per_expert = (size_t)m.rows * m.stride;
         if (n == 1 && per_expert % 16 == 0 && selected * per_expert <= e->weight_stage_bytes) {
-            LAUNCH(stage_experts, GRID(per_expert, 128 * 4 * 16), selected, 1, 128, 1,
-                   &e->weight_stage, &m, &ids);
+            LAUNCH(stage_experts, GRID(per_expert, 128 * 4 * 16), selected, 1, 128, 1, &e->weight_stage,
+                   &m, &ids);
             m.staged = e->weight_stage;
             m.staged_by_slot = true;
         } else if (n > 1) {
             size_t bytes = (experts - m.hot_experts) * per_expert;
             if (bytes <= e->weight_stage_bytes) {
-                HIP(hipMemcpyAsync(e->weight_stage, m.host_weights, bytes, hipMemcpyHostToDevice, e->stream));
+                HIP(hipMemcpyAsync(e->weight_stage, m.host_weights, bytes, hipMemcpyHostToDevice,
+                                   e->stream));
                 m.staged = e->weight_stage;
             }
         }
@@ -377,7 +464,8 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
     if (n == 1) {
         void *args[] = {&m, &in, &out, &ids, &stride};
         int lanes = m.type == 0 || m.type == 30 ? wave : quant_vector_lanes;
-        launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 128 / lanes), routed ? selected : 1, 1, 128, 1, args);
+        launch(e, e->mat[routed][m.type], "matvec", GRID(m.rows, 128 / lanes), routed ? selected : 1, 1,
+               128, 1, args);
     } else {
         void *args[] = {&m, &in, &out, &n, &counts, &pairs, &stride};
         launch(e, e->mat[2 + routed][m.type], "matmul", GRID(m.rows, 32), routed ? 1 : GRID(n, 32),
@@ -387,7 +475,8 @@ static void project(Engine *e, Matrix m, const float *in, float *out, int n, boo
 
 static const float *weights(Engine *e, const char *name, size_t count) {
     const Tensor *t = gguf_tensor(e->model, name);
-    if (t->type != 0 || t->bytes != sizeof(float) * count) fail("Unexpected vector layout for %s", name);
+    if (t->type != 0 || t->bytes != sizeof(float) * count)
+        fail("Unexpected vector layout for %s", name);
     return (const float *)e->device[t - e->model->tensors];
 }
 
@@ -400,43 +489,70 @@ static Matrix matrix(Engine *e, const char *key, int cols, int rows, bool routed
     snprintf(scale, sizeof scale, "%.*s.scale", (int)strlen(key) - 7, key);
     size_t ix = t - e->model->tensors;
     return (Matrix){
-        .data = e->device[ix], .cols = cols, .rows = rows, .type = t->type, .stride = t->row_bytes,
+        .data = e->device[ix],
+        .cols = cols,
+        .rows = rows,
+        .type = t->type,
+        .stride = t->row_bytes,
         .scales = gguf_find_tensor(e->model, scale) ? weights(e, scale, routed ? experts : 1) : nullptr,
-        .mapped_weights = e->placements[ix].mapped, .host_weights = e->placements[ix].host,
-        .expert_map = e->placements[ix].map, .hot_experts = e->placements[ix].hot
-    };
+        .mapped_weights = e->placements[ix].mapped,
+        .host_weights = e->placements[ix].host,
+        .expert_map = e->placements[ix].map,
+        .hot_experts = e->placements[ix].hot};
 }
 
 static void check_model(Engine *e) {
     const Gguf *g = e->model;
     if (!text_equal(gguf_text(g, "general.architecture"), "inkling2_loop"))
         fail("This engine requires the Inkling 2 loop model");
-    const struct { const char *name; unsigned value; } integers[] = {
-        {"block_count",24}, {"embedding_length",width}, {"expert_count",experts}, {"expert_used_count",selected},
-        {"attention.key_length",head_dim}, {"attention.value_length",head_dim}, {"attention.relative_length",relative},
-        {"attention.relative_extent",extent}, {"attention.sliding_window",extent}, {"attention.log_scale_floor",8192},
-        {"shortconv.l_cache",4}, {"attn_res.block_size",6}, {"loop.start",6}, {"loop.end",18},
-        {"loop.count",3}, {"loop.gate_rank",64}, {"expert_feed_forward_length",inner}
-    };
-    const struct { const char *name; float value; } scalars[] = {
-        {"attention.layer_norm_rms_epsilon",1e-6f}, {"attention.log_scale_alpha",0.1f},
-        {"attention.qk_clip",22.627416610717773f}, {"attention.relative_clip",8.f},
-        {"activation.situ_beta",4.f}, {"activation.situ_linear_beta",25.f},
-        {"expert_weights_scale",8.f}, {"final_logit_softcapping",30.f}
-    };
+    const struct {
+        const char *name;
+        unsigned value;
+    } integers[] = {{"block_count", 24},
+                    {"embedding_length", width},
+                    {"expert_count", experts},
+                    {"expert_used_count", selected},
+                    {"attention.key_length", head_dim},
+                    {"attention.value_length", head_dim},
+                    {"attention.relative_length", relative},
+                    {"attention.relative_extent", extent},
+                    {"attention.sliding_window", extent},
+                    {"attention.log_scale_floor", 8192},
+                    {"shortconv.l_cache", 4},
+                    {"attn_res.block_size", 6},
+                    {"loop.start", 6},
+                    {"loop.end", 18},
+                    {"loop.count", 3},
+                    {"loop.gate_rank", 64},
+                    {"expert_feed_forward_length", inner}};
+    const struct {
+        const char *name;
+        float value;
+    } scalars[] = {{"attention.layer_norm_rms_epsilon", 1e-6f},
+                   {"attention.log_scale_alpha", 0.1f},
+                   {"attention.qk_clip", 22.627416610717773f},
+                   {"attention.relative_clip", 8.f},
+                   {"activation.situ_beta", 4.f},
+                   {"activation.situ_linear_beta", 25.f},
+                   {"expert_weights_scale", 8.f},
+                   {"final_logit_softcapping", 30.f}};
     char name[128];
     for (size_t i = 0; i < sizeof integers / sizeof *integers; ++i) {
         snprintf(name, sizeof name, "inkling2_loop.%s", integers[i].name);
-        if (gguf_u32(g, name) != integers[i].value) fail("Unsupported model parameter %s", name);
+        if (gguf_u32(g, name) != integers[i].value)
+            fail("Unsupported model parameter %s", name);
     }
     for (size_t i = 0; i < sizeof scalars / sizeof *scalars; ++i) {
         snprintf(name, sizeof name, "inkling2_loop.%s", scalars[i].name);
-        if (gguf_f32(g, name) != scalars[i].value) fail("Unsupported model parameter %s", name);
+        if (gguf_f32(g, name) != scalars[i].value)
+            fail("Unsupported model parameter %s", name);
     }
     const Tensor *emb = e->embeddings;
-    if (gguf_bool(g, "inkling2_loop.loop.varying") || e->vocab <= 0 || (unsigned)e->vocab > emb->shape[1] ||
-        emb->rank != 2 || emb->shape[0] != width || emb->shape[1] != gguf_u32(g, "inkling2_loop.vocab_size") ||
-        (emb->type != 23 && emb->type != 30) || (unsigned)e->capacity > gguf_u32(g, "inkling2_loop.context_length"))
+    if (gguf_bool(g, "inkling2_loop.loop.varying") || e->vocab <= 0 ||
+        (unsigned)e->vocab > emb->shape[1] || emb->rank != 2 || emb->shape[0] != width ||
+        emb->shape[1] != gguf_u32(g, "inkling2_loop.vocab_size") ||
+        (emb->type != 23 && emb->type != 30) ||
+        (unsigned)e->capacity > gguf_u32(g, "inkling2_loop.context_length"))
         fail("Unsupported model embedding, context or loop layout");
     GgufArray pattern = gguf_array(g, "inkling2_loop.attention.sliding_window_pattern", 7);
     GgufArray qheads = gguf_array(g, "inkling2_loop.attention.head_count", 5);
@@ -445,7 +561,8 @@ static void check_model(Engine *e) {
         fail("Unsupported attention head configuration");
     for (int i = 0; i < 24; ++i)
         if (gguf_array_bool(&pattern) != (i % 6 != 5) || gguf_array_u32(&qheads) != heads ||
-            gguf_array_u32(&kvheads) != kv_heads) fail("Unsupported attention configuration at layer %d", i);
+            gguf_array_u32(&kvheads) != kv_heads)
+            fail("Unsupported attention configuration at layer %d", i);
 }
 
 static size_t aligned_weight(const Tensor *t) {
@@ -453,46 +570,60 @@ static size_t aligned_weight(const Tensor *t) {
 }
 
 static int expert_tensor_layer(const Tensor *t) {
-    if (t->rank != 3 || t->shape[2] != experts || t->name.size < 7 ||
-        memcmp(t->name.data, "blk.", 4)) return -1;
+    if (t->rank != 3 || t->shape[2] != experts || t->name.size < 7 || memcmp(t->name.data, "blk.", 4))
+        return -1;
     const char *p = t->name.data + 4;
-    if (p[0] < '0' || p[0] > '9') return -1;
+    if (p[0] < '0' || p[0] > '9')
+        return -1;
     int layer = *p++ - '0';
-    if (*p >= '0' && *p <= '9') layer = layer * 10 + *p - '0';
+    if (*p >= '0' && *p <= '9')
+        layer = layer * 10 + *p - '0';
     return layer < 24 ? layer : -1;
 }
 
-typedef struct { int layer, expert; double cost; } SpillCandidate;
+typedef struct {
+    int layer, expert;
+    double cost;
+} SpillCandidate;
 
 static int compare_spill(const void *a, const void *b) {
     const SpillCandidate *x = a, *y = b;
-    if (x->cost != y->cost) return x->cost < y->cost ? -1 : 1;
-    if (x->expert != y->expert) return y->expert - x->expert;
+    if (x->cost != y->cost)
+        return x->cost < y->cost ? -1 : 1;
+    if (x->expert != y->expert)
+        return y->expert - x->expert;
     return x->layer - y->layer;
 }
 
 static void read_usage(const char *path, double usage[24][experts]) {
     FILE *file = fopen(path, "r");
-    if (!file) fail("Cannot open expert usage profile %s", path);
+    if (!file)
+        fail("Cannot open expert usage profile %s", path);
     unsigned layer, expert;
     unsigned long long count;
     int status;
     while ((status = fscanf(file, "%u %u %llu", &layer, &expert, &count)) == 3) {
-        if (layer >= 48 || expert >= experts) fail("Invalid layer or expert in profile %s", path);
+        if (layer >= 48 || expert >= experts)
+            fail("Invalid layer or expert in profile %s", path);
         usage[physical_layer(layer)][expert] += count;
     }
-    if (status != EOF || ferror(file)) fail("Invalid expert usage profile %s", path);
+    if (status != EOF || ferror(file))
+        fail("Invalid expert usage profile %s", path);
     fclose(file);
 }
 
-static size_t padded_bytes(size_t bytes) { return (bytes + 255) & ~(size_t)255; }
+static size_t padded_bytes(size_t bytes) {
+    return (bytes + 255) & ~(size_t)255;
+}
 
-static void plan_spill(Engine *e, const char *profile, size_t bytes, size_t available, bool cold[24][experts]) {
+static void plan_spill(Engine *e, const char *profile, size_t bytes, size_t available,
+                       bool cold[24][experts]) {
     size_t per_expert[24] = {};
     for (size_t i = 0; i < e->model->tensor_count; ++i) {
         const Tensor *t = &e->model->tensors[i];
         int layer = expert_tensor_layer(t);
-        if (layer >= 0) per_expert[layer] += t->bytes / experts;
+        if (layer >= 0)
+            per_expert[layer] += t->bytes / experts;
     }
     double usage[24][experts] = {};
     if (profile) {
@@ -505,20 +636,23 @@ static void plan_spill(Engine *e, const char *profile, size_t bytes, size_t avai
                 usage[physical_layer(slot)][k] += visits[slot][k];
     } else {
         for (int i = 0; i < 24; ++i)
-            for (int k = 0; k < experts; ++k) usage[i][k] = i < 6 || i >= 18 ? 1 : 3;
+            for (int k = 0; k < experts; ++k)
+                usage[i][k] = i < 6 || i >= 18 ? 1 : 3;
     }
     SpillCandidate order[24 * experts];
     size_t size = 0;
     for (int i = 0; i < 24; ++i)
         for (int k = 0; k < experts; ++k)
-            if (per_expert[i]) order[size++] = (SpillCandidate){i, k, usage[i][k] / per_expert[i]};
+            if (per_expert[i])
+                order[size++] = (SpillCandidate){i, k, usage[i][k] / per_expert[i]};
     qsort(order, size, sizeof *order, compare_spill);
     for (size_t i = 0; i < size && bytes > available; ++i) {
         int layer = order[i].layer;
         cold[layer][order[i].expert] = true;
         bytes -= per_expert[layer];
     }
-    if (bytes > available) fail("Insufficient VRAM for dense weights with device KV");
+    if (bytes > available)
+        fail("Insufficient VRAM for dense weights with device KV");
 }
 
 static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
@@ -528,24 +662,29 @@ static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
     size_t bytes = 0, host_bytes = 0, max_spill = 0;
     for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
-        if (t != e->embeddings) bytes += aligned_weight(t);
+        if (t != e->embeddings)
+            bytes += aligned_weight(t);
     }
     if (spill_experts) {
         size_t free, total;
         HIP(hipMemGetInfo(&free, &total));
         const size_t reserve = 448ul << 20;
         size_t available = free > reserve ? free - reserve : 0;
-        if (available > count * 256) available -= count * 256;
+        if (available > count * 256)
+            available -= count * 256;
         plan_spill(e, profile, bytes, available, cold);
         for (int i = 0; i < 24; ++i)
-            for (int k = 0; k < experts; ++k) choices[i] += cold[i][k];
+            for (int k = 0; k < experts; ++k)
+                choices[i] += cold[i][k];
         for (size_t i = 0; i < count; ++i) {
             const Tensor *t = &e->model->tensors[i];
             int layer = expert_tensor_layer(t);
-            if (layer < 0 || !choices[layer]) continue;
+            if (layer < 0 || !choices[layer])
+                continue;
             size_t expert_bytes = t->bytes / experts;
             size_t host_weight_bytes = expert_bytes * choices[layer];
-            if (max_spill < host_weight_bytes) max_spill = host_weight_bytes;
+            if (max_spill < host_weight_bytes)
+                max_spill = host_weight_bytes;
             host_bytes += padded_bytes(host_weight_bytes);
             bytes -= aligned_weight(t) - padded_bytes(expert_bytes * (experts - choices[layer]));
         }
@@ -554,7 +693,8 @@ static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
     uint8_t *pool = GPU(uint8_t, bytes);
     e->weight_pool = pool;
     void *host_base = nullptr;
-    if (host_bytes) HIP(hipHostMalloc(&host_base, host_bytes, hipHostMallocMapped));
+    if (host_bytes)
+        HIP(hipHostMalloc(&host_base, host_bytes, hipHostMallocMapped));
     uint8_t *host_raw = host_base;
     uint8_t *host_device = host_base ? keep_gpu(e, host_base, true) : nullptr;
     e->device = allocate(count, sizeof *e->device);
@@ -562,7 +702,8 @@ static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
 
     int16_t *expert_maps = max_spill ? GPU(int16_t, 24 * experts) : nullptr;
     for (int layer = 0; layer < 24; ++layer) {
-        if (!choices[layer]) continue;
+        if (!choices[layer])
+            continue;
         int16_t indices[experts];
         int host_slot = 0, device_slot = 0;
         for (int k = 0; k < experts; ++k)
@@ -573,7 +714,8 @@ static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
     size_t hot_capacity = 0;
     for (size_t i = 0; i < count; ++i) {
         const Tensor *t = &e->model->tensors[i];
-        if (t == e->embeddings) continue;
+        if (t == e->embeddings)
+            continue;
         e->device[i] = pool;
         int layer = expert_tensor_layer(t);
         unsigned cold_count = layer < 0 ? 0 : choices[layer];
@@ -587,15 +729,18 @@ static void upload_weights(Engine *e, bool spill_experts, const char *profile) {
         size_t cold_bytes = per_expert * cold_count;
         if (hot_bytes > hot_capacity) {
             uint8_t *next = realloc(hot_buffer, hot_bytes);
-            if (!next) fail("Cannot allocate hot expert packing buffer");
+            if (!next)
+                fail("Cannot allocate hot expert packing buffer");
             hot_buffer = next;
             hot_capacity = hot_bytes;
         }
         for (int k = 0, h = 0, c = 0; k < experts; ++k) {
-            uint8_t *target = cold[layer][k] ? host_raw + c++ * per_expert : hot_buffer + h++ * per_expert;
+            uint8_t *target =
+                cold[layer][k] ? host_raw + c++ * per_expert : hot_buffer + h++ * per_expert;
             memcpy(target, t->data + k * per_expert, per_expert);
         }
-        if (hot_bytes) HIP(hipMemcpy(pool, hot_buffer, hot_bytes, hipMemcpyHostToDevice));
+        if (hot_bytes)
+            HIP(hipMemcpy(pool, hot_buffer, hot_bytes, hipMemcpyHostToDevice));
         e->placements[i].mapped = host_device;
         e->placements[i].host = host_raw;
         e->placements[i].map = expert_maps + layer * experts;
@@ -671,7 +816,8 @@ static void prepare_layers(Engine *e) {
         l->router = M("ffn_gate_inp", width, experts);
         char router_bias[48];
         snprintf(router_bias, sizeof router_bias, "blk.%d.exp_probs_b.bias", i);
-        if (gguf_find_tensor(e->model, router_bias)) l->router_bias = weights(e, router_bias, experts);
+        if (gguf_find_tensor(e->model, router_bias))
+            l->router_bias = weights(e, router_bias, experts);
         l->up = layer_matrix(e, i, "ffn_gate_up_exps", width, inner * 2, true);
         l->up.fused_situ = true;
         l->down = layer_matrix(e, i, "ffn_down_exps", inner, width, true);
@@ -702,12 +848,17 @@ static size_t cache_head_bytes(bool q8) {
 }
 
 static void allocate_sequence(Engine *e, bool require_full, bool q8) {
-    enum { row_floats = 2 * kv_width, histories = 3 * (2 * kv_width + 2 * width), full_count = 8 };
+    enum {
+        row_floats = 2 * kv_width,
+        histories = 3 * (2 * kv_width + 2 * width),
+        full_count = 8
+    };
     float *history = GPU(float, 48 * histories);
     HIP(hipMemset(history, 0, 48 * histories * sizeof(float)));
     int sliding_batch = attention_batch;
 #ifdef INK_ROCBLAS
-    if (e->blas) sliding_batch = blas_attention_batch;
+    if (e->blas)
+        sliding_batch = blas_attention_batch;
 #endif
     // Keep the entire first query's window when writing a full slice to the ring.
     const int sliding_capacity = min_i(e->capacity, extent + min_i(e->max_batch, sliding_batch) - 1);
@@ -737,29 +888,36 @@ static void allocate_sequence(Engine *e, bool require_full, bool q8) {
     int resident = require_full ? e->capacity : min_i(e->capacity, budget_rows / full_count);
     if (allow_stage && resident < e->capacity && budget_rows > e->capacity) {
         int shared = (budget_rows - e->capacity) / (full_count - 1);
-        resident = e->capacity - shared <= stage_limit ? shared : (budget_rows - stage_limit) / full_count;
+        resident =
+            e->capacity - shared <= stage_limit ? shared : (budget_rows - stage_limit) / full_count;
     }
     const char *override = getenv("INK_KV_DEVICE_TOKENS");
     if (!require_full && override) {
         char *end;
         long value = strtol(override, &end, 10);
-        if (end == override || *end || value < 0 || value > e->capacity) fail("Invalid INK_KV_DEVICE_TOKENS");
+        if (end == override || *end || value < 0 || value > e->capacity)
+            fail("Invalid INK_KV_DEVICE_TOKENS");
         resident = min_i(resident, value);
     }
     void *raw = nullptr;
     int stage_rows = 0;
     while (resident > 0) {
         int staging_budget = budget_rows - resident * full_count;
-        stage_rows = allow_stage && staging_budget > 0 ? min_i(min_i(e->capacity - resident, stage_limit), staging_budget) : 0;
+        stage_rows = allow_stage && staging_budget > 0
+                         ? min_i(min_i(e->capacity - resident, stage_limit), staging_budget)
+                         : 0;
         size_t bytes = ((size_t)resident * full_count + stage_rows) * row_bytes;
         hipError_t error = hipMalloc(&raw, bytes);
-        if (error == hipSuccess) break;
-        if (require_full || error != hipErrorOutOfMemory) hip_check(error, "Full-attention KV allocation");
+        if (error == hipSuccess)
+            break;
+        if (require_full || error != hipErrorOutOfMemory)
+            hip_check(error, "Full-attention KV allocation");
         (void)hipGetLastError();
         resident -= min_i(resident, 2048);
     }
     // With no room for device rows, read the full cache from mapped host memory.
-    if (!resident) stage_rows = 0;
+    if (!resident)
+        stage_rows = 0;
     uint8_t *device = raw ? keep_gpu(e, raw, false) : nullptr;
     e->full_device = raw;
     if (stage_rows) {
@@ -769,15 +927,19 @@ static void allocate_sequence(Engine *e, bool require_full, bool q8) {
     }
     size_t tail_rows = (size_t)(e->capacity - resident) * row_bytes;
     void *host_base = nullptr;
-    if (tail_rows) HIP(hipHostMalloc(&host_base, tail_rows * full_count, hipHostMallocMapped));
+    if (tail_rows)
+        HIP(hipHostMalloc(&host_base, tail_rows * full_count, hipHostMallocMapped));
     uint8_t *host = host_base ? keep_gpu(e, host_base, true) : nullptr;
     e->full_host = host_base;
     uint8_t *host_raw = host_base;
     for (int slot = 0; slot < 48; ++slot) {
-        if (physical_layer(slot) % 6 != 5) continue;
-        e->sequence[slot].cache = (Cache){device, host, e->capacity, resident, e->capacity - resident, q8};
+        if (physical_layer(slot) % 6 != 5)
+            continue;
+        e->sequence[slot].cache =
+            (Cache){device, host, e->capacity, resident, e->capacity - resident, q8};
         e->sequence[slot].host_tail = host_raw;
-        if (device) device += (size_t)resident * row_bytes;
+        if (device)
+            device += (size_t)resident * row_bytes;
         if (host) {
             host += tail_rows;
             host_raw += tail_rows;
@@ -787,11 +949,11 @@ static void allocate_sequence(Engine *e, bool require_full, bool q8) {
             q8 ? "Q8_0" : "FP32", resident, e->capacity - resident);
 }
 
-static void normalize(Engine *e, float *out, const float *in, const float *weight,
-                      int dim, int groups, float clip, bool scale_position) {
+static void normalize(Engine *e, float *out, const float *in, const float *weight, int dim, int groups,
+                      float clip, bool scale_position) {
     const int *position = scale_position ? e->position_gpu : nullptr;
-    LAUNCH(norm, e->n * groups, 1, 1, dim >= 128 ? 128 : 32, 1,
-           &out, &in, &weight, &dim, &groups, ARG(float, 1e-6f), &clip, &position);
+    LAUNCH(norm, e->n * groups, 1, 1, dim >= 128 ? 128 : 32, 1, &out, &in, &weight, &dim, &groups,
+           ARG(float, 1e-6f), &clip, &position);
 }
 
 static float *rms(Engine *e, const float *x, const float *scale, int dim, int groups) {
@@ -806,7 +968,8 @@ static float *normalized_state(Engine *e, const float *x, bool save) {
     return out;
 }
 
-static float *mix_states(Engine *e, States blocks, const float *current, const float *queries, int count) {
+static float *mix_states(Engine *e, States blocks, const float *current, const float *queries,
+                         int count) {
     blocks.pointers[blocks.size++] = current;
     float *out = TEMP(e->n * width * count);
     LAUNCH(mix, e->n, count, 1, wave, blocks.size, &out, &blocks, &queries, &count, &e->n);
@@ -821,8 +984,10 @@ static float *multiply(Engine *e, Matrix m, const float *x) {
 
 static void convolve_into(Engine *e, float *out, const float *x, const float *coeff,
                           const float *dynamic, float *history, int dim) {
-    LAUNCH(convolve, GRID(dim, 128), e->n, 1, 128, 1, &out, &x, &coeff, &dynamic, &history, &dim, &e->n);
-    if (e->n > 1) ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
+    LAUNCH(convolve, GRID(dim, 128), e->n, 1, 128, 1, &out, &x, &coeff, &dynamic, &history, &dim,
+           &e->n);
+    if (e->n > 1)
+        ELEMENTS(save_history, dim, &history, &x, &dim, &e->n);
 }
 
 static float *convolution(Engine *e, const float *x, const float *coeff, const float *dynamic,
@@ -839,7 +1004,8 @@ static void control(Engine *e, float *out, const float *x, const float *message,
     LAUNCH(control_input, e->n, 1, 1, 128, 1, &input, &x, &message);
     const float *latent = multiply(e, c.down, input);
     if (e->n == 1 && c.gain.type == 0 && c.forget.type == 0) {
-        LAUNCH(control_single, width / 4, 1, 1, 128, 1, &out, &x, &message, &latent, &c.gain, &c.forget);
+        LAUNCH(control_single, width / 4, 1, 1, 128, 1, &out, &x, &message, &latent, &c.gain,
+               &c.forget);
     } else {
         const float *gain = multiply(e, c.gain, latent);
         const float *forget = multiply(e, c.forget, latent);
@@ -849,8 +1015,8 @@ static void control(Engine *e, float *out, const float *x, const float *message,
 }
 
 #ifdef INK_ROCBLAS
-static void blas_attention(Engine *e, Cache cache, const float *q, const float *sink,
-                           float *out, int start, int count, int window, int first_head, int head_count) {
+static void blas_attention(Engine *e, Cache cache, const float *q, const float *sink, float *out,
+                           int start, int count, int window, int first_head, int head_count) {
     int oldest = window && start >= window ? start - window + 1 : 0;
     int keys = start + count - oldest;
     int slots = count * (heads / kv_heads);
@@ -860,10 +1026,12 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
     void *pack[] = {&e->blas_query, &q, &count, &first_query_head, ARG(bool, false)};
     launch(e, e->blas_pack, "pack queries", query_heads, count, 1, head_dim, 1, pack);
     // Partition heads to keep the score matrix within the native score workspace.
-    size_t workspace = (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
+    size_t workspace =
+        (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
     int head_batch = min_i(kv_heads, workspace / ((size_t)keys * slots));
     size_t expanded_values = (size_t)keys * 2 * head_dim;
-    if (cache.q8) head_batch = min_i(head_batch, e->blas_unpack_values / expanded_values);
+    if (cache.q8)
+        head_batch = min_i(head_batch, e->blas_unpack_values / expanded_values);
     int last_head = first_head + head_count;
     for (int first = first_head; first < last_head; first += head_batch) {
         int group = min_i(head_batch, last_head - first);
@@ -875,8 +1043,8 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
         const float *blocks[2] = {};
         int sizes[2], pitches[2];
         if (cache.q8) {
-            LAUNCH(expand_q8_kv, GRID(keys, 4), group, 1, 128, 1,
-                   &e->dequant, &cache, &keys, &first, ARG(bool, false));
+            LAUNCH(expand_q8_kv, GRID(keys, 4), group, 1, 128, 1, &e->dequant, &cache, &keys, &first,
+                   ARG(bool, false));
             blocks[0] = e->dequant;
             sizes[0] = pitches[0] = keys;
             sizes[1] = pitches[1] = 0;
@@ -887,29 +1055,38 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
             sizes[1] = keys - sizes[0];
             pitches[0] = cache.resident;
             pitches[1] = window ? cache.resident : cache.tail_capacity;
-            blocks[0] = (const float *)cache.device + ((size_t)(first - first_head) * pitches[0] + row) * 2 * head_dim;
+            blocks[0] = (const float *)cache.device +
+                        ((size_t)(first - first_head) * pitches[0] + row) * 2 * head_dim;
             const float *tail = window ? cache.device : cache.tail;
-            if (sizes[1]) blocks[1] = tail + (size_t)(first - first_head) * pitches[1] * 2 * head_dim;
+            if (sizes[1])
+                blocks[1] = tail + (size_t)(first - first_head) * pitches[1] * 2 * head_dim;
         }
         for (int i = 0, offset = 0; i < 2; ++i) {
             int size = sizes[i];
-            if (!size) continue;
-            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-                 size, slots, head_dim, &scale, blocks[i], 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
-                 query, head_dim, slots * head_dim, &zero, e->partials + offset, keys,
-                 (rocblas_stride)keys * slots, group));
+            if (!size)
+                continue;
+            BLAS(
+                rocblas_sgemm_strided_batched(e->blas, rocblas_operation_transpose,
+                    rocblas_operation_none, size, slots, head_dim,
+                    &scale, blocks[i], 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim, query,
+                    head_dim, slots * head_dim, &zero, e->partials + offset, keys,
+                    (rocblas_stride)keys * slots, group));
             offset += size;
         }
-        void *weight[] = {&e->partials, &denominator, &e->bias, &sink, &keys, &count,
-                          &start, &first, &oldest, &window, ARG(void *, nullptr)};
+        void *weight[] = {
+            &e->partials, &denominator,        &e->bias, &sink, &keys, &count, &start, &first, &oldest,
+            &window,      ARG(void *, nullptr)};
         launch(e, e->blas_weight, "weight attention", slots * group, 1, 1, 256, 1, weight);
         for (int i = 0, offset = 0; i < 2; ++i) {
             int size = sizes[i];
-            if (!size) continue;
-            BLAS(rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none, rocblas_operation_none,
-                 head_dim, slots, size, &one, blocks[i] + head_dim, 2 * head_dim,
-                 (rocblas_stride)pitches[i] * 2 * head_dim, e->partials + offset, keys,
-                 (rocblas_stride)keys * slots, i ? &one : &zero, result, head_dim, head_dim * slots, group));
+            if (!size)
+                continue;
+            BLAS(
+                rocblas_sgemm_strided_batched(e->blas, rocblas_operation_none,
+                    rocblas_operation_none, head_dim, slots, size, &one,
+                    blocks[i] + head_dim, 2 * head_dim, (rocblas_stride)pitches[i] * 2 * head_dim,
+                    e->partials + offset, keys, (rocblas_stride)keys * slots, i ? &one : &zero, result,
+                    head_dim, head_dim * slots, group));
             offset += size;
         }
     }
@@ -918,8 +1095,8 @@ static void blas_attention(Engine *e, Cache cache, const float *q, const float *
 }
 
 static void blas_attention_f16(Engine *e, int first, int group, const uint16_t *kv, int pitch,
-                                const float *q, const float *sink, float *out, int start, int count,
-                                uint16_t *probabilities) {
+                               const float *q, const float *sink, float *out, int start, int count,
+                               uint16_t *probabilities) {
     int first_query_head = first * (heads / kv_heads);
     int query_heads = group * (heads / kv_heads);
     int keys = start + count;
@@ -933,23 +1110,23 @@ static void blas_attention_f16(Engine *e, int first, int group, const uint16_t *
     float *denominator = e->blas_denominator + first * slots;
     void *pack[] = {&e->blas_query, &q, &count, &first_query_head, ARG(bool, true)};
     launch(e, e->blas_pack, "pack FP16 queries", query_heads, count, 1, head_dim, 1, pack);
-    BLAS(rocblas_gemm_strided_batched_ex(e->blas, rocblas_operation_transpose, rocblas_operation_none,
-         keys, slots, head_dim, &scale,
-         kv, rocblas_datatype_f16_r, 2 * head_dim, kv_stride,
-         query, rocblas_datatype_f16_r, head_dim, query_stride, &zero,
-         e->partials, rocblas_datatype_f32_r, keys, score_stride,
-         e->partials, rocblas_datatype_f32_r, keys, score_stride,
-         group, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0));
-    void *weight[] = {&e->partials, &denominator, &e->bias, &sink, &keys, &count,
-                      &start, &first, ARG(int, 0), ARG(int, 0), &probabilities};
+    BLAS(
+        rocblas_gemm_strided_batched_ex(e->blas, rocblas_operation_transpose,
+            rocblas_operation_none, keys, slots, head_dim, &scale, kv,
+            rocblas_datatype_f16_r, 2 * head_dim, kv_stride, query, rocblas_datatype_f16_r, head_dim,
+            query_stride, &zero, e->partials, rocblas_datatype_f32_r, keys, score_stride, e->partials,
+            rocblas_datatype_f32_r, keys, score_stride, group, rocblas_datatype_f32_r,
+            rocblas_gemm_algo_standard, 0, 0));
+    void *weight[] = {&e->partials, &denominator, &e->bias,    &sink,       &keys,         &count,
+                      &start,       &first,       ARG(int, 0), ARG(int, 0), &probabilities};
     launch(e, e->blas_weight, "FP16 attention probabilities", slots * group, 1, 1, 256, 1, weight);
-    BLAS(rocblas_gemm_strided_batched_ex(e->blas, rocblas_operation_none, rocblas_operation_none,
-         head_dim, slots, keys, &one,
-         kv + head_dim, rocblas_datatype_f16_r, 2 * head_dim, kv_stride,
-         probabilities, rocblas_datatype_f16_r, keys, score_stride, &zero,
-         result, rocblas_datatype_f32_r, head_dim, query_stride,
-         result, rocblas_datatype_f32_r, head_dim, query_stride,
-         group, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0));
+    BLAS(
+        rocblas_gemm_strided_batched_ex(e->blas, rocblas_operation_none,
+            rocblas_operation_none, head_dim, slots, keys, &one,
+            kv + head_dim, rocblas_datatype_f16_r, 2 * head_dim, kv_stride, probabilities,
+            rocblas_datatype_f16_r, keys, score_stride, &zero, result, rocblas_datatype_f32_r, head_dim,
+            query_stride, result, rocblas_datatype_f32_r, head_dim, query_stride, group,
+            rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0));
     void *unpack[] = {&out, &e->blas_result, &e->blas_denominator, &count, &first_query_head};
     launch(e, e->blas_unpack, "unpack attention", query_heads, count, 1, head_dim, 1, unpack);
 }
@@ -961,8 +1138,8 @@ static void blas_q8_prefill(Engine *e, const Layer *layer, Cache cache, const fl
     for (int first = 0; first < kv_heads; first += head_batch) {
         int group = min_i(head_batch, kv_heads - first);
         int first_query_head = first * (heads / kv_heads);
-        LAUNCH(expand_q8_kv, GRID(key_count, 4), group, 1, 128, 1,
-               &e->dequant, &cache, &key_count, &first, &half);
+        LAUNCH(expand_q8_kv, GRID(key_count, 4), group, 1, 128, 1, &e->dequant, &cache, &key_count,
+               &first, &half);
         Cache expanded = {e->dequant, nullptr, key_count, key_count, 0, false};
         for (int offset = 0; offset < e->n; offset += blas_attention_batch) {
             int count = min_i(blas_attention_batch, e->n - offset);
@@ -970,8 +1147,8 @@ static void blas_q8_prefill(Engine *e, const Layer *layer, Cache cache, const fl
             const float *q = query + offset * heads * head_dim;
             const float *s = sink + offset * heads;
             float *result = out + offset * heads * head_dim;
-            LAUNCH(relative_scores, extent / 128, group * (heads / kv_heads), count, 128, 1,
-                   &e->bias, &r, (void *)&layer->rel_bias, &first_query_head);
+            LAUNCH(relative_scores, extent / 128, group * (heads / kv_heads), count, 128, 1, &e->bias,
+                   &r, (void *)&layer->rel_bias, &first_query_head);
             if (half)
                 blas_attention_f16(e, first, group, (const uint16_t *)e->dequant, key_count, q, s,
                                    result, e->next_pos + offset, count, probabilities);
@@ -1007,8 +1184,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         v = rms(e, v, nullptr, head_dim, kv_heads);
         mark(e, PROFILE_ATTN_PROJECTIONS);
         if (!l->sliding)
-            LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1,
-                   &s->cache, &k, &v, &e->position_gpu, ARG(int, 0));
+            LAUNCH(save_kv, kv_width / 128, e->n, 1, 128, 1, &s->cache, &k, &v, &e->position_gpu,
+                   ARG(int, 0));
     }
     Cache attention_cache = s->cache;
     int tail_positions = e->next_pos + e->n - attention_cache.resident;
@@ -1029,20 +1206,25 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
     int offset = 0;
-    enum { flash_min_batch = 8, flash_span = 1024 };
+    enum {
+        flash_min_batch = 8,
+        flash_span = 1024
+    };
     bool flash_half = e->q8_flash_half && !window && attention_cache.q8 && e->n >= flash_min_batch;
 #ifdef INK_ROCBLAS
     int keys_in_batch = e->next_pos + e->n;
     int expanded_heads = 0;
     if (!flash_half && e->blas && e->expand_q8_once && attention_cache.q8 && e->n >= 64)
-        expanded_heads = min_i(kv_heads, e->blas_unpack_values / ((size_t)keys_in_batch * 2 * head_dim));
+        expanded_heads =
+            min_i(kv_heads, e->blas_unpack_values / ((size_t)keys_in_batch * 2 * head_dim));
     uint16_t *probabilities = nullptr;
     size_t attention_scratch = e->temporary.used;
     if (!flash_half && e->blas && e->blas_attention_f16 && attention_cache.q8 && e->n >= 64) {
-        size_t scores_per_head = (size_t)keys_in_batch * min_i(e->n, blas_attention_batch) * (heads / kv_heads);
+        size_t scores_per_head =
+            (size_t)keys_in_batch * min_i(e->n, blas_attention_batch) * (heads / kv_heads);
         size_t probability_words = (scores_per_head + 1) / 2;
-        size_t score_workspace = (size_t)min_i(e->max_batch, attention_batch) * heads *
-            GRID(e->capacity, span) * part_size;
+        size_t score_workspace =
+            (size_t)min_i(e->max_batch, attention_batch) * heads * GRID(e->capacity, span) * part_size;
         size_t remaining = e->temporary.limit - attention_scratch;
         int half_heads = min_i(kv_heads, e->blas_unpack_values / ((size_t)keys_in_batch * head_dim));
         half_heads = min_i(half_heads, score_workspace / scores_per_head);
@@ -1053,7 +1235,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         }
     }
     if (expanded_heads) {
-        blas_q8_prefill(e, l, attention_cache, q, r, sink, result, keys_in_batch, expanded_heads, probabilities);
+        blas_q8_prefill(e, l, attention_cache, q, r, sink, result, keys_in_batch, expanded_heads,
+                        probabilities);
         e->temporary.used = attention_scratch;
         offset = e->n;
     }
@@ -1064,10 +1247,11 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         int wide = min_i(blas_attention_batch, e->n - offset);
         int wide_limit = e->next_pos + offset + wide;
         bool use_blas = !flash_half && e->blas && wide >= 64 &&
-            (attention_cache.q8 ? (size_t)wide_limit * 2 * head_dim <= e->blas_unpack_values :
-             (window || wide_limit <= attention_cache.resident ||
-              (e->kv_stage && attention_cache.tail == e->kv_stage)));
-        if (use_blas) count = wide;
+                        (attention_cache.q8 ? (size_t)wide_limit * 2 * head_dim <= e->blas_unpack_values
+                                            : (window || wide_limit <= attention_cache.resident ||
+                                               (e->kv_stage && attention_cache.tail == e->kv_stage)));
+        if (use_blas)
+            count = wide;
 #endif
         if (flash_half) {
             int budget = min_i(e->max_batch, attention_batch) * GRID(e->capacity, span);
@@ -1076,8 +1260,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         if (l->sliding && k) {
             const float *k_slice = k + offset * kv_width;
             const float *v_slice = v + offset * kv_width;
-            LAUNCH(save_kv, kv_width / 128, count, 1, 128, 1,
-                   &s->cache, &k_slice, &v_slice, &e->position_gpu, &offset);
+            LAUNCH(save_kv, kv_width / 128, count, 1, 128, 1, &s->cache, &k_slice, &v_slice,
+                   &e->position_gpu, &offset);
         }
         int start = e->next_pos + offset;
         int limit = start + count;
@@ -1089,40 +1273,45 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         const float *sink_slice = sink + offset * heads;
         float *slice_result = result + offset * heads * head_dim;
         if (!tiled_decode && !flash_half)
-            LAUNCH(relative_scores, extent / 128, heads, count, 128, 1,
-                   &e->bias, &rel_slice, (void *)&l->rel_bias, ARG(int, 0));
+            LAUNCH(relative_scores, extent / 128, heads, count, 128, 1, &e->bias, &rel_slice,
+                   (void *)&l->rel_bias, ARG(int, 0));
 #ifdef INK_ROCBLAS
         if (use_blas) {
-            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window, 0, kv_heads);
+            blas_attention(e, attention_cache, query, sink_slice, slice_result, start, count, window, 0,
+                           kv_heads);
             continue;
         }
 #endif
         if (flash_half) {
-            LAUNCH(attention_prefill_q8_half, kv_heads, GRID(count, q8_query_tile), splits, q8_query_tile * wave, 1,
-                   &e->partials, &attention_cache, &query, &rel_slice, (void *)&l->rel_bias,
-                   &sink_slice, &e->position_gpu, &offset, &count, ARG(int, flash_span));
+            LAUNCH(attention_prefill_q8_half, kv_heads, GRID(count, q8_query_tile), splits,
+                   q8_query_tile * wave, 1, &e->partials, &attention_cache, &query, &rel_slice,
+                   (void *)&l->rel_bias, &sink_slice, &e->position_gpu, &offset, &count,
+                   ARG(int, flash_span));
         } else if (tiled_decode) {
-            LAUNCH(attention_decode_q8, kv_heads, 1, splits, wave, 1, &e->partials,
-                   &attention_cache, &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu,
+            LAUNCH(attention_decode_q8, kv_heads, 1, splits, wave, 1, &e->partials, &attention_cache,
+                   &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu,
                    &e->q8_decode_span);
         } else if (count == 1) {
             if (!window && splits >= 64 && e->enable_gqa_decode) {
-                LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1,
-                       &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+                LAUNCH(attention_decode_gqa, kv_heads, 1, splits, wave, 1, &e->partials,
+                       &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset,
+                       &window);
             } else {
-                LAUNCH(attention_parts, heads, 1, splits, wave, 1,
-                       &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
+                LAUNCH(attention_parts, heads, 1, splits, wave, 1, &e->partials, &attention_cache,
+                       &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window);
             }
         } else {
             LAUNCH(attention_prefill, kv_heads, GRID(count, query_tile), splits, wave * query_tile, 1,
-                   &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu, &offset, &window, &count);
+                   &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu,
+                   &offset, &window, &count);
         }
         if (splits >= 64) {
             void *args[] = {&slice_result, &e->partials, &splits};
-            HIP(hipModuleLaunchKernel(e->kernels[K_attention_merge_long], count * heads, 1, 1, head_dim, 1, 1,
-                                      splits * sizeof(float), e->stream, args, nullptr));
+            HIP(hipModuleLaunchKernel(e->kernels[K_attention_merge_long], count * heads, 1, 1, head_dim,
+                                      1, 1, splits * sizeof(float), e->stream, args, nullptr));
         } else {
-            LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials, &splits);
+            LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials,
+                   &splits);
         }
     }
     mark(e, l->sliding ? PROFILE_ATTN_SLIDING : PROFILE_ATTN_GLOBAL);
@@ -1132,17 +1321,19 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     mark(e, PROFILE_ATTN_OUTPUT);
 }
 
-static void feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x,
-                         float *cur, const float *residual, int slot) {
+static void feed_forward(Engine *e, const Layer *l, SequenceLayer *s, float *x, float *cur,
+                         const float *residual, int slot) {
     mark(e, PROFILE_MISC);
     const float *input = rms(e, x, l->ffn_norm, width, 1);
     const float *router = multiply(e, l->router, input);
-    if (e->n > 1) HIP(hipMemsetAsync(e->counts, 0, experts * sizeof(int), e->stream));
+    if (e->n > 1)
+        HIP(hipMemsetAsync(e->counts, 0, experts * sizeof(int), e->stream));
     unsigned *usage = e->expert_usage ? e->expert_usage + slot * experts : nullptr;
-    LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias,
-           &e->ids, &e->routing_weights, &e->counts, &e->pairs, &e->n, &usage);
+    LAUNCH(route, e->n, 1, 1, experts, 1, &router, (void *)&l->router_bias, &e->ids,
+           &e->routing_weights, &e->counts, &e->pairs, &e->n, &usage);
 #ifdef INK_ROCBLAS
-    if (e->blas && e->n >= blas_expert_min_batch) prepare_expert_blas(e);
+    if (e->blas && e->n >= blas_expert_min_batch)
+        prepare_expert_blas(e);
 #endif
     mark(e, PROFILE_ROUTING);
     int hidden_size = e->n * selected * inner;
@@ -1184,14 +1375,17 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
         float *mixed = mix_states(e, *blocks, state, l->attn_mix, l->sliding ? 1 : 3);
         if (l->sliding && message) {
             input[0] = mixed;
-            for (int i = 1; i < 3; ++i) input[i] = TEMP(elements);
+            for (int i = 1; i < 3; ++i)
+                input[i] = TEMP(elements);
         } else {
-            for (int i = 0; i < 3; ++i) input[i] = mixed + (l->sliding ? 0 : i * elements);
+            for (int i = 0; i < 3; ++i)
+                input[i] = mixed + (l->sliding ? 0 : i * elements);
         }
     }
     if (message)
         for (int i = 2; i >= 0; --i)
-            control(e, input[i], l->sliding ? input[0] : input[i], message + i * elements, l->controllers[i]);
+            control(e, input[i], l->sliding ? input[0] : input[i], message + i * elements,
+                    l->controllers[i]);
     input[0] = rms(e, input[0], l->q_norm, width, 1);
     if (l->sliding && !message) {
         input[1] = input[2] = input[0];
@@ -1200,18 +1394,23 @@ static void visit(Engine *e, int slot, float *cur, States *blocks, const States 
         input[2] = rms(e, input[2], l->v_norm, width, 1);
     }
     attention(e, l, s, input, retained);
-    if (new_block) blocks->pointers[blocks->size++] = state;
-    else ELEMENTS(add, elements, &retained, &retained, &cur, &elements);
+    if (new_block)
+        blocks->pointers[blocks->size++] = state;
+    else
+        ELEMENTS(add, elements, &retained, &retained, &cur, &elements);
     e->temporary.used = attention_mark;
     const float *ffn_state = normalized_state(e, retained, false);
     float *ffn = mix_states(e, *blocks, ffn_state, l->ffn_mix, 1);
-    if (message) control(e, ffn, ffn, message + 3 * elements, l->controllers[3]);
+    if (message)
+        control(e, ffn, ffn, message + 3 * elements, l->controllers[3]);
     feed_forward(e, l, s, ffn, cur, retained, slot);
 }
 
-Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv, bool adaptive_kv, bool blas_prefill, bool q8_kv,
-                    const char *profile, const char *record_experts) {
-    if (context <= 0 || batch <= 0 || batch > 4096) fail("Invalid context or microbatch capacity");
+Engine *engine_open(const Gguf *model, const char *kernels, int context, int batch, bool gpu_kv,
+                    bool adaptive_kv, bool blas_prefill, bool q8_kv, const char *profile,
+                    const char *record_experts) {
+    if (context <= 0 || batch <= 0 || batch > 4096)
+        fail("Invalid context or microbatch capacity");
     Engine *e = allocate(1, sizeof *e);
     e->model = model;
     e->embeddings = gguf_tensor(model, "token_embd.weight");
@@ -1243,36 +1442,43 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
         bool expert_blas = batch >= blas_expert_min_batch;
         e->expert_transpose = expert_blas && getenv("INK_EXPERT_TRANSPOSE");
         e->compact_experts = expert_blas && getenv("INK_EXPERT_COMPACT");
-        size_t unpack_values = expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
+        size_t unpack_values =
+            expert_blas ? blas_expert_group * width * (2 * inner) : dense_unpack_limit;
         size_t expert_values = expert_blas ? blas_expert_group * blas_expert_tile * width : 0;
         e->blas_unpack_values = unpack_values;
         e->expand_q8_once = getenv("INK_Q8_EXPAND_ONCE") != nullptr;
         e->blas_attention_f16 = q8_kv && getenv("INK_Q8_ATTN_F16");
-        e->dequant = GPU(float, unpack_values + 2 * values + blas_attention_batch * heads + 2 * expert_values);
+        e->dequant =
+            GPU(float, unpack_values + 2 * values + blas_attention_batch * heads + 2 * expert_values);
         e->blas_query = e->dequant + unpack_values;
         e->blas_result = e->blas_query + values;
         e->blas_denominator = e->blas_result + values;
         if (expert_blas) {
             e->blas_inputs = e->blas_denominator + blas_attention_batch * heads;
             e->blas_outputs = e->blas_inputs + expert_values;
-            HIP(hipHostMalloc((void **)&e->blas_counts, 2 * experts * sizeof(int), hipHostMallocDefault));
+            HIP(hipHostMalloc((void **)&e->blas_counts, 2 * experts * sizeof(int),
+                              hipHostMallocDefault));
             e->blas_order = e->blas_counts + experts;
             e->blas_order_gpu = GPU(int, experts);
         }
     }
 #else
-    if (blas_prefill) fail("--blas-prefill requires a build with INK_ROCBLAS=1");
+    if (blas_prefill)
+        fail("--blas-prefill requires a build with INK_ROCBLAS=1");
 #endif
     prepare_kernels(e, kernels);
-    if (!gpu_kv) upload_weights(e, false, nullptr);
+    if (!gpu_kv)
+        upload_weights(e, false, nullptr);
     e->temporary.limit = (size_t)batch * 64000;
     e->persistent.limit = (size_t)batch * width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
-    e->partials = GPU(float, (size_t)min_i(batch, attention_batch) * heads * GRID(context, span) * part_size);
+    e->partials =
+        GPU(float, (size_t)min_i(batch, attention_batch) * heads * GRID(context, span) * part_size);
     int bias_batch = attention_batch;
 #ifdef INK_ROCBLAS
-    if (e->blas) bias_batch = blas_attention_batch;
+    if (e->blas)
+        bias_batch = blas_attention_batch;
 #endif
     e->bias = GPU(float, (size_t)min_i(batch, bias_batch) * heads * extent);
     size_t embedding_bytes = batch * e->embeddings->row_bytes;
@@ -1296,40 +1502,46 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     HIP(hipHostMalloc((void **)&e->position_host, sizeof(int), hipHostMallocDefault));
     HIP(hipHostMalloc((void **)&e->logits_host, e->vocab * sizeof(float), hipHostMallocDefault));
     e->logits_gpu = GPU(float, e->embeddings->shape[1]);
-    e->ids = GPU(int, batch * selected);
+    e->ids = GPU(int, batch *selected);
     e->counts = GPU(int, experts);
-    e->pairs = GPU(int, batch * experts);
-    e->routing_weights = GPU(float, batch * selected);
+    e->pairs = GPU(int, batch *experts);
+    e->routing_weights = GPU(float, batch *selected);
     if (record_experts || adaptive_kv) {
         e->record_experts = record_experts;
         e->expert_usage = GPU(unsigned, 48 * experts);
         HIP(hipMemset(e->expert_usage, 0, 48 * experts * sizeof(unsigned)));
     }
     allocate_sequence(e, gpu_kv, q8_kv);
-    if (gpu_kv) upload_weights(e, true, profile);
+    if (gpu_kv)
+        upload_weights(e, true, profile);
     prepare_layers(e);
     return e;
 }
 
 #ifdef INK_ROCBLAS
 static void close_blas(Engine *e) {
-    if (!e->blas) return;
+    if (!e->blas)
+        return;
     BLAS(rocblas_destroy_handle(e->blas));
     e->blas = nullptr;
     release_gpu(e, e->dequant);
-    if (e->blas_counts) HIP(hipHostFree(e->blas_counts));
+    if (e->blas_counts)
+        HIP(hipHostFree(e->blas_counts));
     release_gpu(e, e->blas_order_gpu);
 }
 #endif
 
 bool engine_prepare_decode(Engine *e, int tokens) {
 #ifdef INK_ROCBLAS
-    if (tokens > 0) close_blas(e);
+    if (tokens > 0)
+        close_blas(e);
 #endif
-    if (!e->adaptive_kv || !e->full_host || tokens <= 0) return false;
+    if (!e->adaptive_kv || !e->full_host || tokens <= 0)
+        return false;
     int resident = e->sequence[5].cache.resident;
     int limit = e->next_pos + min_i(tokens, e->capacity - e->next_pos);
-    if (limit <= resident) return false;
+    if (limit <= resident)
+        return false;
 
     HIP(hipStreamSynchronize(e->stream));
     if (e->decode_graph) {
@@ -1347,8 +1559,8 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     e->persistent.limit = width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
-    e->partials = GPU(float, (size_t)heads * GRID(e->capacity, span) * part_size);
-    e->bias = GPU(float, (size_t)heads * extent);
+    e->partials = GPU(float, (size_t)heads *GRID(e->capacity, span) * part_size);
+    e->bias = GPU(float, (size_t)heads *extent);
     e->max_batch = 1;
 
     // Continue with the same packed K/V values and convolution history.
@@ -1363,21 +1575,25 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     uint8_t *slot_storage = replacement;
     const size_t output_pitch = e->capacity * head_row_bytes;
     for (int slot = 0; slot < 48; ++slot) {
-        if (physical_layer(slot) % 6 != 5) continue;
+        if (physical_layer(slot) % 6 != 5)
+            continue;
         SequenceLayer *s = &e->sequence[slot];
         if (device_rows)
             HIP(hipMemcpy2DAsync(slot_storage, output_pitch, s->cache.device, resident * head_row_bytes,
-                                 device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice, e->stream));
+                                 device_rows * head_row_bytes, kv_heads, hipMemcpyDeviceToDevice,
+                                 e->stream));
         if (host_rows)
             HIP(hipMemcpy2DAsync(slot_storage + device_rows * head_row_bytes, output_pitch,
                                  s->host_tail, s->cache.tail_capacity * head_row_bytes,
-                                 host_rows * head_row_bytes, kv_heads, hipMemcpyHostToDevice, e->stream));
+                                 host_rows * head_row_bytes, kv_heads, hipMemcpyHostToDevice,
+                                 e->stream));
         s->cache = (Cache){slot_storage, nullptr, e->capacity, e->capacity, 0, q8};
         s->host_tail = nullptr;
         slot_storage += limit_per_visit;
     }
     HIP(hipStreamSynchronize(e->stream));
-    if (e->full_device) release_gpu(e, e->full_device);
+    if (e->full_device)
+        release_gpu(e, e->full_device);
     release_gpu(e, e->full_host);
     e->full_host = nullptr;
     e->full_device = replacement;
@@ -1392,10 +1608,12 @@ bool engine_prepare_decode(Engine *e, int tokens) {
 
 void engine_profile_window(Engine *e, const char *phase, int start, int count) {
     Profile *p = e->profile;
-    if (!p) return;
-    const char *labels[] = {"other", "qkvr", "sliding-attention", "global-attention",
-                            "attention-output", "router", "experts",
-                            "expert-unpack", "expert-gather", "expert-gemm", "expert-scatter"};
+    if (!p)
+        return;
+    const char *labels[] = {
+        "other",         "qkvr",    "sliding-attention", "global-attention", "attention-output",
+        "router",        "experts", "expert-unpack",     "expert-gather",    "expert-gemm",
+        "expert-scatter"};
     fprintf(stderr, "GPU profile %s [%d,%d) ms", phase, start, start + count);
     int categories = p->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
     for (int i = 0; i < categories; ++i) {
@@ -1413,19 +1631,28 @@ void engine_profile_window(Engine *e, const char *phase, int start, int count) {
 void engine_close(Engine *e) {
     HIP(hipStreamSynchronize(e->stream));
     if (e->profile) {
-        const char *labels[] = {"other", "QKVR projections/norms", "sliding attention scores",
-                                "global attention scores", "attention gate/output",
-                                "router", "expert projections/activation", "expert unpack",
-                                "expert gather", "expert GEMM", "expert scatter"};
+        const char *labels[] = {"other",
+                                "QKVR projections/norms",
+                                "sliding attention scores",
+                                "global attention scores",
+                                "attention gate/output",
+                                "router",
+                                "expert projections/activation",
+                                "expert unpack",
+                                "expert gather",
+                                "expert GEMM",
+                                "expert scatter"};
         int categories = e->profile->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
         for (int kind = 0; kind < 2; ++kind) {
             unsigned batches = e->profile->batches[kind];
-            if (!batches) continue;
+            if (!batches)
+                continue;
             for (int i = 0; i < categories; ++i)
                 fprintf(stderr, "GPU profile %s, %s %.3f ms/batch\n", kind ? "single" : "prefill",
                         labels[i], e->profile->total[kind][i] / batches);
         }
-        for (unsigned i = 0; i < e->profile->capacity; ++i) HIP(hipEventDestroy(e->profile->marks[i].event));
+        for (unsigned i = 0; i < e->profile->capacity; ++i)
+            HIP(hipEventDestroy(e->profile->marks[i].event));
         free(e->profile->marks);
         free(e->profile);
     }
@@ -1433,13 +1660,17 @@ void engine_close(Engine *e) {
         unsigned counts[48][experts];
         HIP(hipMemcpy(counts, e->expert_usage, sizeof counts, hipMemcpyDeviceToHost));
         FILE *file = fopen(e->record_experts, "w");
-        if (!file) fail("Cannot write expert profile %s", e->record_experts);
+        if (!file)
+            fail("Cannot write expert profile %s", e->record_experts);
         for (int slot = 0; slot < 48; ++slot)
             for (int k = 0; k < experts; ++k)
-                if (counts[slot][k]) fprintf(file, "%d %d %u\n", slot, k, counts[slot][k]);
-        if (ferror(file) || fclose(file)) fail("Cannot write expert profile %s", e->record_experts);
+                if (counts[slot][k])
+                    fprintf(file, "%d %d %u\n", slot, k, counts[slot][k]);
+        if (ferror(file) || fclose(file))
+            fail("Cannot write expert profile %s", e->record_experts);
     }
-    if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
+    if (e->decode_graph)
+        HIP(hipGraphExecDestroy(e->decode_graph));
     HIP(hipHostFree(e->position_host));
     HIP(hipHostFree(e->logits_host));
 #ifdef INK_ROCBLAS
@@ -1449,26 +1680,34 @@ void engine_close(Engine *e) {
     HIP(hipStreamDestroy(e->stream));
     HIP(hipHostFree(e->embedding_data));
     for (size_t i = e->allocation_count; i > 0; --i) {
-        if (e->allocations[i - 1].mapped) HIP(hipHostFree(e->allocations[i - 1].ptr));
-        else HIP(hipFree(e->allocations[i - 1].ptr));
+        if (e->allocations[i - 1].mapped)
+            HIP(hipHostFree(e->allocations[i - 1].ptr));
+        else
+            HIP(hipFree(e->allocations[i - 1].ptr));
     }
     free(e->placements);
     free(e->device);
     free(e);
 }
 
-int engine_position(const Engine *e) { return e->next_pos; }
-int engine_vocab(const Engine *e) { return e->vocab; }
+int engine_position(const Engine *e) {
+    return e->next_pos;
+}
+int engine_vocab(const Engine *e) {
+    return e->vocab;
+}
 
 static void enqueue(Engine *e, int count, int stride, bool produce_logits) {
-    HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice, e->stream));
+    HIP(hipMemcpyAsync(e->embedding_stage, e->embedding_data, count * stride, hipMemcpyHostToDevice,
+                       e->stream));
     float *raw = TEMP(count * width);
     int type = e->embeddings->type;
     LAUNCH(embedding, GRID(width, 128), count, 1, 128, 1, &e->embedding_stage, &raw, &stride, &type);
     float *cur = PERSIST(count * width);
     normalize(e, cur, raw, e->embedding_norm, width, 1, 0, false);
     States blocks = {};
-    for (int i = 0; i < 6; ++i) visit(e, i, cur, &blocks, nullptr);
+    for (int i = 0; i < 6; ++i)
+        visit(e, i, cur, &blocks, nullptr);
     size_t activation_bytes = (size_t)count * width * sizeof(float);
     float *prelude = PERSIST(count * width);
     HIP(hipMemcpyAsync(prelude, cur, activation_bytes, hipMemcpyDeviceToDevice, e->stream));
@@ -1486,15 +1725,18 @@ static void enqueue(Engine *e, int count, int stride, bool produce_logits) {
         for (int i = 0; i < 12; ++i)
             visit(e, start + i, cur, &blocks, pass ? &bank : nullptr);
     }
-    for (int i = 18; i < 24; ++i) visit(e, i, cur, &blocks, nullptr);
+    for (int i = 18; i < 24; ++i)
+        visit(e, i, cur, &blocks, nullptr);
     if (produce_logits) {
         cur += (count - 1) * width;
-        for (int i = 0; i < blocks.size; ++i) blocks.pointers[i] += (count - 1) * width;
+        for (int i = 0; i < blocks.size; ++i)
+            blocks.pointers[i] += (count - 1) * width;
         e->n = 1;
         e->temporary.used = 0;
         float *mixed = mix_states(e, blocks, normalized_state(e, cur, false), e->output_query, 1);
         project(e, e->output, rms(e, mixed, e->output_norm, width, 1), e->logits_gpu, 1, false, 1);
-        HIP(hipMemcpyAsync(e->logits_host, e->logits_gpu, e->vocab * sizeof(float), hipMemcpyDeviceToHost, e->stream));
+        HIP(hipMemcpyAsync(e->logits_host, e->logits_gpu, e->vocab * sizeof(float),
+                           hipMemcpyDeviceToHost, e->stream));
     }
 }
 
@@ -1506,17 +1748,21 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
     e->temporary.used = 0;
     int stride = e->embeddings->row_bytes;
     for (int i = 0; i < count; ++i) {
-        if (tokens[i] < 0 || tokens[i] >= e->vocab) fail("Token outside model vocabulary");
+        if (tokens[i] < 0 || tokens[i] >= e->vocab)
+            fail("Token outside model vocabulary");
         memcpy(e->embedding_data + i * stride, e->embeddings->data + tokens[i] * stride, stride);
     }
     mark(e, PROFILE_MISC);
     *e->position_host = e->next_pos;
-    HIP(hipMemcpyAsync(e->position_gpu, e->position_host, sizeof(int), hipMemcpyHostToDevice, e->stream));
+    HIP(hipMemcpyAsync(e->position_gpu, e->position_host, sizeof(int), hipMemcpyHostToDevice,
+                       e->stream));
     if (count == 1 && logits && e->enable_graph) {
         int new_splits = GRID(e->next_pos + 1, e->q8_decode_span);
         int sliding_splits = GRID(min_i(e->next_pos + 1, extent), span);
-        if (!e->decode_graph || new_splits != e->graph_splits || sliding_splits != e->graph_sliding_splits) {
-            if (e->decode_graph) HIP(hipGraphExecDestroy(e->decode_graph));
+        if (!e->decode_graph || new_splits != e->graph_splits ||
+            sliding_splits != e->graph_sliding_splits) {
+            if (e->decode_graph)
+                HIP(hipGraphExecDestroy(e->decode_graph));
             e->decode_graph = nullptr;
             hipGraph_t captured;
             HIP(hipStreamBeginCapture(e->stream, hipStreamCaptureModeThreadLocal));
@@ -1535,7 +1781,8 @@ void engine_submit(Engine *e, const int *tokens, int count, float *logits) {
     HIP(hipStreamSynchronize(e->stream));
     finish_profile_batch(e, count);
     if (logits)
-        for (int i = 0; i < e->vocab; ++i) logits[i] = 30.f * tanhf(e->logits_host[i] / 30.f);
+        for (int i = 0; i < e->vocab; ++i)
+            logits[i] = 30.f * tanhf(e->logits_host[i] / 30.f);
     e->next_pos += count;
 }
 
