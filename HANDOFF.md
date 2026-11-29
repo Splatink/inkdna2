@@ -1,24 +1,47 @@
 # InkDNA2 handoff
 
 Inkling 2 Mini is the target on the Radeon RX 6750 XT (12 GiB, Navi 22,
-gfx1030 build target). Start with the installed
-`~/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf`. Keep the independent C23
-engine and wave32 HIP kernels. The target is at least 65,536 tokens of
-context, with 500 prompt tokens/s and 25 generated tokens/s sustained
-as the context fills.
+gfx1030 build target). Start with DASLab IQ3_S at
+`~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf`. Keep the independent C23
+engine and wave32 HIP kernels. The performance targets are at least
+65,536 tokens of context, with 500 prompt tokens/s and 25 generated
+tokens/s sustained as the context fills.
 
-Start with the [session checkpoint](#session-checkpoint) for the
-latest benchmark and the late-context attention experiment.
+The next milestones cover model support, first-run setup, and the
+terminal UI. Further performance tuning is on hold during this work.
+The [session checkpoint](#session-checkpoint) records the current 64K baseline.
 
 ```sh
 ./build.sh
 ./run.sh 64k -p 'Explain how DNS caching works.'
-./tests/verify-inference.sh
 ./tests/verify-quant.sh
 ```
 
 The quant verifier requires a built original InkDNA reference checkout
 (configurable with `INK_REF`). See [README.md](README.md) for presets.
+
+## Next milestones
+
+1. **Remove Unsloth UD-Q2_K_XL support.** Remove legacy model discovery
+   and code used exclusively by that model. Keep the tensor formats
+   used by DASLab IQ3_S. Move the inference fixtures and regression
+   defaults to DASLab, verify them against original InkDNA using the
+   same GGUF, and update README and AGENTS.md. The current inference
+   verifier still uses the legacy Unsloth fixture.
+2. **Download DASLab IQ3_S on first run.** Put default model discovery
+   and download in the engine executable so direct invocation and
+   `run.sh` behave the same. Reuse the expected GGUF in
+   `~/.models` when present. When it is missing, create the directory
+   if needed and fetch the GGUF from Hugging Face. Preserve explicit
+   `--model` and `INK_MODEL` overrides. Show download progress and
+   install the file under its final name only after validation.
+   [DASLab model repository](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
+3. **Turn the interactive front end into a TUI.** Use the interactive
+   `./run.sh` entry point for prompt input, streamed output, and model
+   download, loading, prefill, and decode status. Display prompt and
+   generation tokens/s separately, plus GPU utilization, VRAM use, CPU
+   utilization, and system RAM use. Keep batch and benchmark commands
+   usable from scripts.
 
 ## Recorded baselines
 
@@ -29,17 +52,19 @@ The quant verifier requires a built original InkDNA reference checkout
 | RedStrata, Tideglass Unbound v3 | 65,536 / 128 forced | 2,048 deployed setting | Q8_0 | 856.6 t/s | 36.48 t/s |
 
 The two local records use matched prompt IDs and start from empty
-context. The InkDNA2 run's first prefill window reached 526.19 t/s and
-the final window reached 202.26 t/s. It placed 8,469 MiB of weights in
-VRAM, with only 8,155 full-attention KV positions per visit on device
-and 57,381 mapped to host memory. Reproduce the run with the tracked
+context with the legacy Unsloth GGUF. The InkDNA2 run's first prefill
+window reached 526.19 t/s and the final window reached 202.26 t/s.
+It placed 8,469 MiB of weights in VRAM, with only 8,155 full-attention
+KV positions per visit on device and 57,381 mapped to host memory.
+Reproduce the run with the tracked
 `LICENSE`, which matches the recorded GPLv3 input byte for byte.
 [Local benchmark methodology](docs/benchmarks.md) ·
 [InkDNA2 run log](docs/results/rdna2-64k-sliding-blas.txt)
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./run.sh bench --adaptive-kv --blas-prefill --file LICENSE \
+./run.sh bench --model "$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf" \
+  --adaptive-kv --blas-prefill --file LICENSE \
   --prompt-tokens 65408 --batch 4096 --report-every 4096 \
   --decode-report-every 32 -n 128 > /tmp/inkdna2-64k.log 2>&1
 ./tests/check-bench.py /tmp/inkdna2-64k.log
@@ -59,12 +84,11 @@ different weight files, token IDs, KV precision, CPU, GPU and decode
 method leave the engine-only speedup unmeasured.
 [RedStrata benchmark and protocol](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-27-tideglass-unbound-v3.md)
 
-## Implement the RedStrata performance techniques first
+## Deferred RedStrata performance work
 
-The priority is to identify and independently implement the techniques
-behind RedStrata's throughput. The target workload for the resulting
-InkDNA2 implementation is **DASLab IQ3_S**. Use the installed Unsloth
-UD-Q2_K_XL as the regression baseline while developing the fast path.
+When performance tuning resumes, use DASLab IQ3_S to evaluate
+independent implementations of the techniques behind RedStrata's
+throughput.
 
 1. Pin RedStrata's revision and trace the ordinary single-token HIP path
    used in its published Tideglass Unbound v3 runs. Start with dense Q8_0
@@ -105,7 +129,7 @@ the sustained decode gate passed in that run. The prefill gate
 remains open.
 [Q8_0 benchmark record](docs/benchmarks.md#daslab-iq3_s-with-global-q8_0-kv)
 
-## Benchmark InkDNA2 on DASLab IQ3_S
+## DASLab IQ3_S qualification
 
 The 3.50 bpw GGUF is installed at
 `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` (11,425,259,648 bytes).
@@ -123,21 +147,21 @@ the multilingual prompt with the same DASLab file and FP32 KV. The
 2K and 16K DASLab baselines and first-step logit differences are in
 [the benchmark record](docs/benchmarks.md#daslab-iq3_s-on-the-fp32-path).
 
-On the target GPU, run both quant checks and then compare logits and
+On the target GPU, verify the DASLab tensors and compare logits and
 greedy tokens against a compatible reference loading the exact same file.
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
 ./tests/verify-quant.sh
-INK_MODEL="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" ./tests/verify-quant.sh
 ./run.sh --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" -p 'Explain DNS caching.' -n 1
 ```
 
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-Use fresh KV, the same prompt IDs and forced continuation as the
-published RedStrata runs where available, a matched batch size and KV
-precision, and aligned timing boundaries. Run repeated unprofiled
+When performance tuning resumes, use fresh KV, the same prompt IDs and
+forced continuation as the published RedStrata runs where available,
+a matched batch size and KV precision, and aligned timing boundaries.
+Run repeated unprofiled
 trials at 2K, 16K and 64K. At 64K, aim to reach or exceed RedStrata's
 published **856.6 t/s mean prefill and 36.48 t/s decode** with ordinary
 autoregressive execution. Also enforce the project targets of 500 t/s
@@ -172,12 +196,12 @@ kernel at `bd2d8b7`. A pitched-cache synthetic probe against the
 previous sixteen-query build measured a median of 19.612 ms versus
 23.042 ms at 65,408 prior positions and 128 queries.
 
-### Resume prefill optimization
+### Deferred prefill optimization
 
 The control profile at positions 63,488–65,408 measured 2.695 s
 in the packed-half attention kernel, 86 ms in KV staging, 49 ms
 in partial merging, and 2.473 s in expert work. The 500 t/s
-target gives the entire window 3.840 s. Use
+target gives the entire window 3.840 s. When tuning resumes, use
 `INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1` on the tuned
 configuration to measure the remaining attention and expert
 costs. Keep separate unprofiled fixed-ID and greedy benchmarks,
