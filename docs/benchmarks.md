@@ -79,10 +79,12 @@ rank before gathering the inputs to GEMM. The sort preserves the router
 selections and gives each routed token the same rocBLAS column on
 repeated requests. The inference verifier checks all final prompt logits
 and eight greedy IDs across three tuned 2,048-token runs at batch 1,024,
-global Q8_0 and sliding FP32. Two default 2K API requests matched all
-streamed content with 128 generated tokens, and `tests/test-api.py`
-passed. Two adaptive 16K requests at batch 2,048 also matched across
-the engine reload. [Verification and API windows](results/rdna2-daslab-serve-repeat.txt)
+global Q8_0 and sliding FP32. The new check failed with the unsorted
+engine from `ae43872` and passed with the GPU sort. Two default 2K API
+requests matched all streamed content with 128 generated tokens, and
+`tests/test-api.py` passed. Two adaptive 16K requests at batch 2,048
+also matched across the engine reload.
+[Verification and API windows](results/rdna2-daslab-serve-repeat.txt)
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
@@ -121,6 +123,50 @@ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-
 ```sh
 python3 tests/bench-serve.py --prompt-tokens 16384 --generate 128 --repeat 2
 ```
+
+### Full 64K API requests
+
+On `f0c3c3c`, the default and the 2,048-token adaptive candidate
+each served 65,408 prompt tokens from position zero and returned 128
+greedy tokens, using the full 65,536-token context capacity. Both used
+global Q8_0 and sliding FP32 KV, and kept 10,001 MiB of packed weights
+in VRAM. Only the adaptive candidate moved the global KV tail to VRAM.
+The client times include migration and any reload in that request.
+
+| Batch and placement | Trial | Global KV device / host before prefill | Staging | Mean prefill / slowest window (t/s) | Mean decode / slowest window (t/s) | Reload / migration (s) | Client first content (s) | Client total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 fixed | 1 | 28,637 / 36,899 | 76 MiB | 312.93 / 248.88 | 8.60 / 8.59 | 0 / 0 | 209.28 | 223.81 |
+| 2,048 adaptive | 1 | 6,195 / 59,341 | 123 MiB | 386.88 / 308.06 | 25.13 / 25.02 | 0 / 1.09 | 170.26 | 175.24 |
+| 2,048 adaptive | 2 | 4,818 / 60,718 | 126 MiB | 387.35 / 307.98 | 25.18 / 25.07 | 1.15 / 1.10 | 171.21 | 176.18 |
+
+After migration, both adaptive requests used 65,536 device positions
+and zero mapped host positions per global visit. They matched streamed
+content and sustained the 25 t/s decode target in every window. The
+slowest prefill window was about 308 t/s, below the 500 t/s target.
+The control and adaptive settings produced different greedy streams.
+Both server configurations passed the API smoke suite immediately after
+the long requests. In its identical first 20-token smoke request, the
+adaptive server spent 1.74 s to first token, including a 1.14 s reload.
+The control took 0.57 s. Adaptive placement stays opt-in for 64K workloads
+while the reload raises latency for short requests following migration.
+[Full client and server logs](results/rdna2-daslab-serve-64k-adaptive.txt)
+
+```sh
+# Control server and client in separate shells.
+INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only </dev/null
+python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 1
+python3 tests/test-api.py
+
+# Restart with the adaptive candidate, then run its client in the other shell.
+INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-kv </dev/null
+python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 2
+python3 tests/test-api.py
+```
+
+The rocBLAS and native-only builds passed on this revision. The
+inference suite passed with the same DASLab GGUF. The quant suite used
+the installed ggml `c74c71a6f` shared library through `INK_REF` and
+reported zero error on all 15 sampled tensor formats.
 
 ### Packed-half prefill key spans
 

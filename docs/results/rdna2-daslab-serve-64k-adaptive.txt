@@ -1,0 +1,206 @@
+InkDNA2 f0c3c3c, RX 6750 XT, HIP 7.15, INK_ROCBLAS=1, default DASLab IQ3_S.
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 76 MiB
+Q8_0 full-attention cache per visit 28637 device tokens, 36899 mapped host tokens
+Serve context 65536, batch 1024, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=65408 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=28637 host=36899 reload=0.000000 s
+Serve benchmark prefill-window [0,1024) 2.812891 s 364.04 t/s
+Serve benchmark prefill-window [1024,2048) 2.585570 s 396.04 t/s
+Serve benchmark prefill-window [2048,3072) 2.643975 s 387.30 t/s
+Serve benchmark prefill-window [3072,4096) 2.648677 s 386.61 t/s
+Serve benchmark prefill-window [4096,5120) 2.643399 s 387.38 t/s
+Serve benchmark prefill-window [5120,6144) 2.655737 s 385.58 t/s
+Serve benchmark prefill-window [6144,7168) 2.740268 s 373.69 t/s
+Serve benchmark prefill-window [7168,8192) 2.795907 s 366.25 t/s
+Serve benchmark prefill-window [8192,9216) 2.795706 s 366.28 t/s
+Serve benchmark prefill-window [9216,10240) 2.804790 s 365.09 t/s
+Serve benchmark prefill-window [10240,11264) 2.816593 s 363.56 t/s
+Serve benchmark prefill-window [11264,12288) 2.838403 s 360.77 t/s
+Serve benchmark prefill-window [12288,13312) 2.869886 s 356.81 t/s
+Serve benchmark prefill-window [13312,14336) 2.866190 s 357.27 t/s
+Serve benchmark prefill-window [14336,15360) 2.917456 s 350.99 t/s
+Serve benchmark prefill-window [15360,16384) 2.957134 s 346.28 t/s
+Serve benchmark prefill-window [16384,17408) 2.956441 s 346.36 t/s
+Serve benchmark prefill-window [17408,18432) 2.966144 s 345.23 t/s
+Serve benchmark prefill-window [18432,19456) 2.987964 s 342.71 t/s
+Serve benchmark prefill-window [19456,20480) 2.987834 s 342.72 t/s
+Serve benchmark prefill-window [20480,21504) 3.022810 s 338.76 t/s
+Serve benchmark prefill-window [21504,22528) 3.051639 s 335.56 t/s
+Serve benchmark prefill-window [22528,23552) 3.079476 s 332.52 t/s
+Serve benchmark prefill-window [23552,24576) 3.097506 s 330.59 t/s
+Serve benchmark prefill-window [24576,25600) 3.117656 s 328.45 t/s
+Serve benchmark prefill-window [25600,26624) 3.126603 s 327.51 t/s
+Serve benchmark prefill-window [26624,27648) 3.146094 s 325.48 t/s
+Serve benchmark prefill-window [27648,28672) 3.157172 s 324.34 t/s
+Serve benchmark prefill-window [28672,29696) 3.179609 s 322.05 t/s
+Serve benchmark prefill-window [29696,30720) 3.208612 s 319.14 t/s
+Serve benchmark prefill-window [30720,31744) 3.246875 s 315.38 t/s
+Serve benchmark prefill-window [31744,32768) 3.258775 s 314.23 t/s
+Serve benchmark prefill-window [32768,33792) 3.271556 s 313.00 t/s
+Serve benchmark prefill-window [33792,34816) 3.308440 s 309.51 t/s
+Serve benchmark prefill-window [34816,35840) 3.305470 s 309.79 t/s
+Serve benchmark prefill-window [35840,36864) 3.328127 s 307.68 t/s
+Serve benchmark prefill-window [36864,37888) 3.346031 s 306.03 t/s
+Serve benchmark prefill-window [37888,38912) 3.383260 s 302.67 t/s
+Serve benchmark prefill-window [38912,39936) 3.414075 s 299.93 t/s
+Serve benchmark prefill-window [39936,40960) 3.422949 s 299.16 t/s
+Serve benchmark prefill-window [40960,41984) 3.450715 s 296.75 t/s
+Serve benchmark prefill-window [41984,43008) 3.472820 s 294.86 t/s
+Serve benchmark prefill-window [43008,44032) 3.486960 s 293.67 t/s
+Serve benchmark prefill-window [44032,45056) 3.499440 s 292.62 t/s
+Serve benchmark prefill-window [45056,46080) 3.520877 s 290.84 t/s
+Serve benchmark prefill-window [46080,47104) 3.548396 s 288.58 t/s
+Serve benchmark prefill-window [47104,48128) 3.580148 s 286.02 t/s
+Serve benchmark prefill-window [48128,49152) 3.600552 s 284.40 t/s
+Serve benchmark prefill-window [49152,50176) 3.625533 s 282.44 t/s
+Serve benchmark prefill-window [50176,51200) 3.646709 s 280.80 t/s
+Serve benchmark prefill-window [51200,52224) 3.649616 s 280.58 t/s
+Serve benchmark prefill-window [52224,53248) 3.671877 s 278.88 t/s
+Serve benchmark prefill-window [53248,54272) 3.696443 s 277.02 t/s
+Serve benchmark prefill-window [54272,55296) 3.726752 s 274.77 t/s
+Serve benchmark prefill-window [55296,56320) 3.751911 s 272.93 t/s
+Serve benchmark prefill-window [56320,57344) 3.774557 s 271.29 t/s
+Serve benchmark prefill-window [57344,58368) 3.787605 s 270.36 t/s
+Serve benchmark prefill-window [58368,59392) 3.813455 s 268.52 t/s
+Serve benchmark prefill-window [59392,60416) 3.833447 s 267.12 t/s
+Serve benchmark prefill-window [60416,61440) 3.844373 s 266.36 t/s
+Serve benchmark prefill-window [61440,62464) 3.864692 s 264.96 t/s
+Serve benchmark prefill-window [62464,63488) 3.895455 s 262.87 t/s
+Serve benchmark prefill-window [63488,64512) 3.913948 s 261.63 t/s
+Serve benchmark prefill-window [64512,65408) 3.600146 s 248.88 t/s
+Serve benchmark decode-window [65408,65440) 3.715366 s 8.61 t/s
+Serve benchmark decode-window [65440,65472) 3.712751 s 8.62 t/s
+Serve benchmark decode-window [65472,65504) 3.724801 s 8.59 t/s
+Serve benchmark decode-window [65504,65535) 3.609693 s 8.59 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=209.020130 s first-token=209.023613 s decode=14.762611 s migration=0.000000 s device=28637 host=36899
+Serve benchmark request=2 prompt=20 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=28637 host=36899 reload=0.000000 s
+Serve benchmark prefill-window [0,20) 0.568876 s 35.16 t/s
+Serve benchmark decode-window [20,52) 1.076090 s 29.74 t/s
+Serve benchmark decode-window [52,62) 0.340014 s 29.41 t/s
+Serve benchmark result=stop generated=43 decode-steps=42 prefill=0.568876 s first-token=0.569093 s decode=1.416104 s migration=0.000000 s device=28637 host=36899
+
+$ python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 1
+{"trial": 1, "prompt_tokens": 65408, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 209.281214, "total_seconds": 223.812303, "reply_sha256": "9cce36f50eb26573fca204f619f6d2b4b31a02c1a21bb1ee17b75975091bf8b4"}
+
+$ python3 tests/test-api.py
+Model discovery, authentication, streaming, tool round trips, and fresh requests passed.
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-kv </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 123 MiB
+Q8_0 full-attention cache per visit 6195 device tokens, 59341 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=65408 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=6195 host=59341 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 4.179818 s 489.97 t/s
+Serve benchmark prefill-window [2048,4096) 4.066384 s 503.64 t/s
+Serve benchmark prefill-window [4096,6144) 4.114958 s 497.70 t/s
+Serve benchmark prefill-window [6144,8192) 4.285111 s 477.93 t/s
+Serve benchmark prefill-window [8192,10240) 4.340157 s 471.87 t/s
+Serve benchmark prefill-window [10240,12288) 4.407142 s 464.70 t/s
+Serve benchmark prefill-window [12288,14336) 4.502544 s 454.85 t/s
+Serve benchmark prefill-window [14336,16384) 4.605490 s 444.69 t/s
+Serve benchmark prefill-window [16384,18432) 4.663023 s 439.20 t/s
+Serve benchmark prefill-window [18432,20480) 4.741268 s 431.95 t/s
+Serve benchmark prefill-window [20480,22528) 4.835176 s 423.56 t/s
+Serve benchmark prefill-window [22528,24576) 4.920397 s 416.23 t/s
+Serve benchmark prefill-window [24576,26624) 5.000767 s 409.54 t/s
+Serve benchmark prefill-window [26624,28672) 5.067088 s 404.18 t/s
+Serve benchmark prefill-window [28672,30720) 5.149527 s 397.71 t/s
+Serve benchmark prefill-window [30720,32768) 5.254261 s 389.78 t/s
+Serve benchmark prefill-window [32768,34816) 5.337388 s 383.71 t/s
+Serve benchmark prefill-window [34816,36864) 5.392637 s 379.78 t/s
+Serve benchmark prefill-window [36864,38912) 5.500620 s 372.32 t/s
+Serve benchmark prefill-window [38912,40960) 5.601549 s 365.61 t/s
+Serve benchmark prefill-window [40960,43008) 5.671524 s 361.10 t/s
+Serve benchmark prefill-window [43008,45056) 5.738523 s 356.89 t/s
+Serve benchmark prefill-window [45056,47104) 5.832189 s 351.15 t/s
+Serve benchmark prefill-window [47104,49152) 5.925061 s 345.65 t/s
+Serve benchmark prefill-window [49152,51200) 6.005577 s 341.02 t/s
+Serve benchmark prefill-window [51200,53248) 6.071492 s 337.31 t/s
+Serve benchmark prefill-window [53248,55296) 6.157660 s 332.59 t/s
+Serve benchmark prefill-window [55296,57344) 6.243036 s 328.05 t/s
+Serve benchmark prefill-window [57344,59392) 6.329752 s 323.55 t/s
+Serve benchmark prefill-window [59392,61440) 6.403102 s 319.84 t/s
+Serve benchmark prefill-window [61440,63488) 6.488272 s 315.65 t/s
+Serve benchmark prefill-window [63488,65408) 6.232565 s 308.06 t/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Serve benchmark decode-window [65408,65440) 1.274758 s 25.10 t/s
+Serve benchmark decode-window [65440,65472) 1.269181 s 25.21 t/s
+Serve benchmark decode-window [65472,65504) 1.269717 s 25.20 t/s
+Serve benchmark decode-window [65504,65535) 1.239074 s 25.02 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=169.064057 s first-token=170.158205 s decode=5.052731 s migration=1.091552 s device=65536 host=0
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 126 MiB
+Q8_0 full-attention cache per visit 4818 device tokens, 60718 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+Serve benchmark request=2 prompt=65408 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=4818 host=60718 reload=1.145837 s
+Serve benchmark prefill-window [0,2048) 3.883530 s 527.36 t/s
+Serve benchmark prefill-window [2048,4096) 4.067102 s 503.55 t/s
+Serve benchmark prefill-window [4096,6144) 4.119477 s 497.15 t/s
+Serve benchmark prefill-window [6144,8192) 4.283288 s 478.14 t/s
+Serve benchmark prefill-window [8192,10240) 4.339876 s 471.90 t/s
+Serve benchmark prefill-window [10240,12288) 4.404346 s 465.00 t/s
+Serve benchmark prefill-window [12288,14336) 4.497206 s 455.39 t/s
+Serve benchmark prefill-window [14336,16384) 4.607891 s 444.45 t/s
+Serve benchmark prefill-window [16384,18432) 4.665570 s 438.96 t/s
+Serve benchmark prefill-window [18432,20480) 4.742138 s 431.87 t/s
+Serve benchmark prefill-window [20480,22528) 4.837622 s 423.35 t/s
+Serve benchmark prefill-window [22528,24576) 4.923370 s 415.98 t/s
+Serve benchmark prefill-window [24576,26624) 5.003380 s 409.32 t/s
+Serve benchmark prefill-window [26624,28672) 5.066611 s 404.21 t/s
+Serve benchmark prefill-window [28672,30720) 5.153482 s 397.40 t/s
+Serve benchmark prefill-window [30720,32768) 5.258239 s 389.48 t/s
+Serve benchmark prefill-window [32768,34816) 5.341626 s 383.40 t/s
+Serve benchmark prefill-window [34816,36864) 5.395768 s 379.56 t/s
+Serve benchmark prefill-window [36864,38912) 5.504693 s 372.05 t/s
+Serve benchmark prefill-window [38912,40960) 5.607015 s 365.26 t/s
+Serve benchmark prefill-window [40960,43008) 5.675500 s 360.85 t/s
+Serve benchmark prefill-window [43008,45056) 5.742874 s 356.62 t/s
+Serve benchmark prefill-window [45056,47104) 5.834285 s 351.03 t/s
+Serve benchmark prefill-window [47104,49152) 5.929823 s 345.37 t/s
+Serve benchmark prefill-window [49152,51200) 6.011524 s 340.68 t/s
+Serve benchmark prefill-window [51200,53248) 6.081097 s 336.78 t/s
+Serve benchmark prefill-window [53248,55296) 6.162754 s 332.32 t/s
+Serve benchmark prefill-window [55296,57344) 6.248674 s 327.75 t/s
+Serve benchmark prefill-window [57344,59392) 6.336217 s 323.22 t/s
+Serve benchmark prefill-window [59392,61440) 6.409339 s 319.53 t/s
+Serve benchmark prefill-window [61440,63488) 6.492784 s 315.43 t/s
+Serve benchmark prefill-window [63488,65408) 6.234151 s 307.98 t/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Serve benchmark decode-window [65408,65440) 1.276263 s 25.07 t/s
+Serve benchmark decode-window [65440,65472) 1.268223 s 25.23 t/s
+Serve benchmark decode-window [65472,65504) 1.268935 s 25.22 t/s
+Serve benchmark decode-window [65504,65535) 1.230702 s 25.19 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=168.861249 s first-token=171.106343 s decode=5.044123 s migration=1.096670 s device=65536 host=0
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 126 MiB
+Q8_0 full-attention cache per visit 4543 device tokens, 60993 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+Serve benchmark request=3 prompt=20 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=4543 host=60993 reload=1.142759 s
+Serve benchmark prefill-window [0,20) 0.598845 s 33.40 t/s
+Serve benchmark decode-window [20,52) 1.075844 s 29.74 t/s
+Serve benchmark decode-window [52,62) 0.340570 s 29.36 t/s
+Serve benchmark result=stop generated=43 decode-steps=42 prefill=0.598845 s first-token=1.741824 s decode=1.416414 s migration=0.000000 s device=4543 host=60993
+
+$ python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 65408, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 170.264199, "total_seconds": 175.235701, "reply_sha256": "226ff7c8600507552b862da7555fb7941e911be7bcef5886052dfb3cb4531402"}
+{"trial": 2, "prompt_tokens": 65408, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 171.212665, "total_seconds": 176.175747, "reply_sha256": "226ff7c8600507552b862da7555fb7941e911be7bcef5886052dfb3cb4531402"}
+
+$ python3 tests/test-api.py
+Model discovery, authentication, streaming, tool round trips, and fresh requests passed.
