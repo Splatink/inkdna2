@@ -27,6 +27,9 @@ enum {
     PROFILE_EXPERT_GATHER,
     PROFILE_EXPERT_GEMM,
     PROFILE_EXPERT_SCATTER,
+    PROFILE_ATTN_STAGE,
+    PROFILE_ATTN_READ,
+    PROFILE_ATTN_MERGE,
     PROFILE_COUNT
 };
 
@@ -49,7 +52,7 @@ typedef struct {
 typedef struct {
     ProfileMark *marks;
     unsigned capacity, used, batches[2];
-    bool detail_experts;
+    bool detail_experts, detail_attention;
     size_t expert_rows, expert_rows_padded;
     double total[2][PROFILE_COUNT], reported[PROFILE_COUNT];
 } Profile;
@@ -132,6 +135,8 @@ struct Engine {
     hipGraphExec_t decode_graph;
     int graph_splits, graph_sliding_splits, q8_decode_span;
     bool enable_graph, enable_gqa_decode, tile_q8_decode, q8_flash_half;
+    const char *q8_replay_kernels;
+    int q8_replay_at;
     int *position_gpu, *position_host;
     float *logits_host;
     hipFunction_t kernels[kernel_count], mat[4][43];
@@ -206,11 +211,19 @@ static void finish_profile_batch(Engine *e, int count) {
         unsigned label = p->marks[i].label;
         HIP(hipEventElapsedTime(&ms, p->marks[i - 1].event, p->marks[i].event));
         p->total[single][label] += ms;
-        if (label >= PROFILE_EXPERT_UNPACK)
+        if (label >= PROFILE_ATTN_STAGE)
+            p->total[single][PROFILE_ATTN_GLOBAL] += ms;
+        else if (label >= PROFILE_EXPERT_UNPACK)
             p->total[single][PROFILE_EXPERTS] += ms;
     }
     ++p->batches[single];
     p->used = 0;
+}
+
+static bool profile_category(const Profile *p, int category) {
+    if (category >= PROFILE_ATTN_STAGE)
+        return p->detail_attention;
+    return category < PROFILE_EXPERT_UNPACK || p->detail_experts;
 }
 
 #define ARG(type, value) (&(type){(value)})
@@ -1159,6 +1172,58 @@ static void blas_q8_prefill(Engine *e, const Layer *layer, Cache cache, const fl
 }
 #endif
 
+static void merge_attention(Engine *e, hipFunction_t kernel, float *output, int count, int splits) {
+    unsigned shared = splits >= 64 ? splits * sizeof(float) : 0;
+    void *args[] = {&output, &e->partials, &splits};
+    HIP(hipModuleLaunchKernel(kernel, count * heads, 1, 1, head_dim, 1, 1, shared, e->stream,
+                              args, nullptr));
+}
+
+static void replay_q8_prefill(Engine *e, const SequenceLayer *s, Cache cache, int offset, int count,
+                             int splits, hipFunction_t merge, const float *output, void **args) {
+    enum { replay_tile = 8 };
+    hipModule_t module;
+    hipFunction_t read;
+    HIP(hipModuleLoad(&module, e->q8_replay_kernels));
+    HIP(hipModuleGetFunction(&read, module, "attention_prefill_q8_half"));
+    size_t values = (size_t)count * heads * head_dim;
+    float *device;
+    HIP(hipMalloc((void **)&device, values * sizeof *device));
+    // Use the same merge kernel to isolate the read kernel on the live inputs.
+    launch(e, read, "replay eight-query Q8_0 prefill", kv_heads, GRID(count, replay_tile), splits,
+           replay_tile * wave, 1, args);
+    merge_attention(e, merge, device, count, splits);
+    HIP(hipStreamSynchronize(e->stream));
+    float *actual = allocate(values, sizeof *actual), *reference = allocate(values, sizeof *reference);
+    HIP(hipMemcpy(actual, output, values * sizeof *actual, hipMemcpyDeviceToHost));
+    HIP(hipMemcpy(reference, device, values * sizeof *reference, hipMemcpyDeviceToHost));
+    size_t different = 0, nonfinite = 0;
+    double max_delta = 0;
+    for (size_t i = 0; i < values; ++i) {
+        different += memcmp(actual + i, reference + i, sizeof *actual) != 0;
+        if (isfinite(actual[i]) && isfinite(reference[i]))
+            max_delta = fmax(max_delta, fabs((double)actual[i] - reference[i]));
+        else
+            ++nonfinite;
+    }
+    fprintf(stderr,
+            "Q8_0 prefill replay visit %td [%d,%d), batch=%d, batch-start=%d, offset=%d, splits=%d, "
+            "capacity=%d, prefix-pitch=%zu B, tail-pitch=%zu B, staged=%s, "
+            "different=%zu/%zu, nonfinite=%zu, max-finite-delta=%.9g\n",
+            s - e->sequence, e->q8_replay_at, e->q8_replay_at + count, e->n, e->next_pos, offset,
+            splits, cache.capacity, (size_t)cache.resident * q8_head_bytes,
+            (size_t)cache.tail_capacity * q8_head_bytes,
+            e->kv_stage && cache.tail == e->kv_stage ? "yes" : "no", different, values, nonfinite,
+            max_delta);
+    free(actual);
+    free(reference);
+    HIP(hipFree(device));
+    HIP(hipModuleUnload(module));
+    if (different || nonfinite)
+        fail("Q8_0 prefill replay output differs or contains nonfinite values");
+    e->q8_replay_kernels = nullptr;
+}
+
 static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const input[3], float *out) {
     mark(e, PROFILE_MISC);
     float *q = multiply(e, l->q, input[0]);
@@ -1188,7 +1253,16 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
                    ARG(int, 0));
     }
     Cache attention_cache = s->cache;
+    enum {
+        flash_min_batch = 8,
+        flash_span = 1024
+    };
+    int window = l->sliding ? extent : 0;
+    bool flash_half = e->q8_flash_half && !window && attention_cache.q8 && e->n >= flash_min_batch;
+    bool detail_attention = flash_half && e->profile && e->profile->detail_attention;
     int tail_positions = e->next_pos + e->n - attention_cache.resident;
+    if (detail_attention)
+        mark(e, PROFILE_ATTN_GLOBAL);
     if (e->n >= 8 && s->host_tail && e->kv_stage && tail_positions > 0) {
         size_t row = cache_head_bytes(attention_cache.q8);
         size_t pitch = e->kv_stage_bytes / kv_heads;
@@ -1198,19 +1272,15 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
             // and values remain contiguous for the attention kernels.
             HIP(hipMemcpy2DAsync(e->kv_stage, pitch, s->host_tail, attention_cache.tail_capacity * row,
                                  width_bytes, kv_heads, hipMemcpyHostToDevice, e->stream));
+            if (detail_attention)
+                mark(e, PROFILE_ATTN_STAGE);
             attention_cache.tail = e->kv_stage;
             attention_cache.tail_capacity = pitch / row;
         }
     }
-    int window = l->sliding ? extent : 0;
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
     int offset = 0;
-    enum {
-        flash_min_batch = 8,
-        flash_span = 1024
-    };
-    bool flash_half = e->q8_flash_half && !window && attention_cache.q8 && e->n >= flash_min_batch;
 #ifdef INK_ROCBLAS
     int keys_in_batch = e->next_pos + e->n;
     int expanded_heads = 0;
@@ -1282,11 +1352,23 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
             continue;
         }
 #endif
+        hipFunction_t merge =
+            e->kernels[splits >= 64 ? K_attention_merge_long : K_attention_merge];
         if (flash_half) {
-            LAUNCH(attention_prefill_q8_half, kv_heads, GRID(count, q8_query_tile), splits,
-                   q8_query_tile * wave, 1, &e->partials, &attention_cache, &query, &rel_slice,
-                   (void *)&l->rel_bias, &sink_slice, &e->position_gpu, &offset, &count,
-                   ARG(int, flash_span));
+            int split_span = flash_span;
+            void *args[] = {&e->partials, &attention_cache, &query, &rel_slice, (void *)&l->rel_bias,
+                            &sink_slice, &e->position_gpu, &offset, &count, &split_span};
+            launch(e, e->kernels[K_attention_prefill_q8_half], "attention_prefill_q8_half",
+                   kv_heads, GRID(count, q8_query_tile), splits, q8_query_tile * wave, 1, args);
+            if (detail_attention)
+                mark(e, PROFILE_ATTN_READ);
+            merge_attention(e, merge, slice_result, count, splits);
+            if (detail_attention)
+                mark(e, PROFILE_ATTN_MERGE);
+            if (e->q8_replay_kernels && start == e->q8_replay_at)
+                replay_q8_prefill(e, s, attention_cache, offset, count, splits, merge, slice_result,
+                                  args);
+            continue;
         } else if (tiled_decode) {
             LAUNCH(attention_decode_q8, kv_heads, 1, splits, wave, 1, &e->partials, &attention_cache,
                    &query, &rel_slice, (void *)&l->rel_bias, &sink_slice, &e->position_gpu,
@@ -1305,14 +1387,7 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
                    &e->partials, &attention_cache, &query, &e->bias, &sink_slice, &e->position_gpu,
                    &offset, &window, &count);
         }
-        if (splits >= 64) {
-            void *args[] = {&slice_result, &e->partials, &splits};
-            HIP(hipModuleLaunchKernel(e->kernels[K_attention_merge_long], count * heads, 1, 1, head_dim,
-                                      1, 1, splits * sizeof(float), e->stream, args, nullptr));
-        } else {
-            LAUNCH(attention_merge, count * heads, 1, 1, head_dim, 1, &slice_result, &e->partials,
-                   &splits);
-        }
+        merge_attention(e, merge, slice_result, count, splits);
     }
     mark(e, l->sliding ? PROFILE_ATTN_SLIDING : PROFILE_ATTN_GLOBAL);
     const float *gate = multiply(e, l->gate, input[0]);
@@ -1418,6 +1493,18 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     e->max_batch = batch;
     e->adaptive_kv = adaptive_kv;
     e->expert_profile = profile;
+    e->q8_flash_half = q8_kv && getenv("INK_Q8_FLASH_F16");
+    e->q8_replay_kernels = getenv("INK_Q8_PREFILL_REPLAY");
+    const char *replay_at = getenv("INK_Q8_PREFILL_REPLAY_AT");
+    if (e->q8_replay_kernels || replay_at) {
+        if (!e->q8_replay_kernels || !*e->q8_replay_kernels || !replay_at || !e->q8_flash_half)
+            fail("Q8_0 prefill replay requires a code object, slice start, --q8-kv and INK_Q8_FLASH_F16");
+        char *end;
+        long value = strtol(replay_at, &end, 10);
+        if (end == replay_at || *end || value < 0 || value >= context)
+            fail("INK_Q8_PREFILL_REPLAY_AT must be a position within the context");
+        e->q8_replay_at = value;
+    }
     e->vocab = gguf_u32(model, "inkling2_loop.vocab_size_unpadded");
     check_model(e);
 
@@ -1428,9 +1515,11 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     fprintf(stderr, "GPU %s (%s)\n", prop.name, prop.gcnArchName);
     HIP(hipStreamCreateWithFlags(&e->stream, hipStreamNonBlocking));
     bool detail_experts = getenv("INK_PROFILE_EXPERTS") != nullptr;
-    if (getenv("INK_PROFILE") || detail_experts) {
+    bool detail_attention = getenv("INK_PROFILE_ATTENTION") != nullptr;
+    if (getenv("INK_PROFILE") || detail_experts || detail_attention) {
         e->profile = allocate(1, sizeof *e->profile);
         e->profile->detail_experts = detail_experts;
+        e->profile->detail_attention = detail_attention;
         reserve_profile_marks(e->profile, profile_marks);
     }
 #ifdef INK_ROCBLAS
@@ -1487,7 +1576,6 @@ Engine *engine_open(const Gguf *model, const char *kernels, int context, int bat
     const char *graph = getenv("INK_GRAPH");
     e->enable_gqa_decode = !getenv("INK_NO_GQA_DECODE");
     e->tile_q8_decode = q8_kv && getenv("INK_Q8_DECODE_TILE");
-    e->q8_flash_half = q8_kv && getenv("INK_Q8_FLASH_F16");
     e->q8_decode_span = span;
     const char *decode_span = e->tile_q8_decode ? getenv("INK_Q8_DECODE_SPAN") : nullptr;
     if (decode_span) {
@@ -1610,13 +1698,14 @@ void engine_profile_window(Engine *e, const char *phase, int start, int count) {
     Profile *p = e->profile;
     if (!p)
         return;
-    const char *labels[] = {
-        "other",         "qkvr",    "sliding-attention", "global-attention", "attention-output",
-        "router",        "experts", "expert-unpack",     "expert-gather",    "expert-gemm",
-        "expert-scatter"};
+    const char *labels[PROFILE_COUNT] = {
+        "other", "qkvr", "sliding-attention", "global-attention", "attention-output", "router",
+        "experts", "expert-unpack", "expert-gather", "expert-gemm", "expert-scatter",
+        "global-kv-stage", "global-read", "global-merge"};
     fprintf(stderr, "GPU profile %s [%d,%d) ms", phase, start, start + count);
-    int categories = p->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
-    for (int i = 0; i < categories; ++i) {
+    for (int i = 0; i < PROFILE_COUNT; ++i) {
+        if (!profile_category(p, i))
+            continue;
         double total = p->total[0][i] + p->total[1][i];
         fprintf(stderr, " %s=%.3f", labels[i], total - p->reported[i]);
         p->reported[i] = total;
@@ -1630,26 +1719,31 @@ void engine_profile_window(Engine *e, const char *phase, int start, int count) {
 
 void engine_close(Engine *e) {
     HIP(hipStreamSynchronize(e->stream));
+    if (e->q8_replay_kernels)
+        fail("Q8_0 prefill replay did not reach a slice starting at %d", e->q8_replay_at);
     if (e->profile) {
-        const char *labels[] = {"other",
-                                "QKVR projections/norms",
-                                "sliding attention scores",
-                                "global attention scores",
-                                "attention gate/output",
-                                "router",
-                                "expert projections/activation",
-                                "expert unpack",
-                                "expert gather",
-                                "expert GEMM",
-                                "expert scatter"};
-        int categories = e->profile->detail_experts ? PROFILE_COUNT : PROFILE_EXPERT_UNPACK;
+        const char *labels[PROFILE_COUNT] = {"other",
+                                             "QKVR projections/norms",
+                                             "sliding attention scores",
+                                             "global attention scores",
+                                             "attention gate/output",
+                                             "router",
+                                             "expert projections/activation",
+                                             "expert unpack",
+                                             "expert gather",
+                                             "expert GEMM",
+                                             "expert scatter",
+                                             "global KV staging",
+                                             "global packed-half attention",
+                                             "global partial merge"};
         for (int kind = 0; kind < 2; ++kind) {
             unsigned batches = e->profile->batches[kind];
             if (!batches)
                 continue;
-            for (int i = 0; i < categories; ++i)
-                fprintf(stderr, "GPU profile %s, %s %.3f ms/batch\n", kind ? "single" : "prefill",
-                        labels[i], e->profile->total[kind][i] / batches);
+            for (int i = 0; i < PROFILE_COUNT; ++i)
+                if (profile_category(e->profile, i))
+                    fprintf(stderr, "GPU profile %s, %s %.3f ms/batch\n", kind ? "single" : "prefill",
+                            labels[i], e->profile->total[kind][i] / batches);
         }
         for (unsigned i = 0; i < e->profile->capacity; ++i)
             HIP(hipEventDestroy(e->profile->marks[i].event));

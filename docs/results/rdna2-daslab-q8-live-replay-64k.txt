@@ -1,0 +1,5 @@
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+Q8_0 prefill replay visit 5 [64512,64640), batch=1920, batch-start=63488, offset=1024, splits=64, capacity=65536, prefix-pitch=74800 B, tail-pitch=17750992 B, staged=yes, different=0/393216, nonfinite=0, max-finite-delta=0

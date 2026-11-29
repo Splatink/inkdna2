@@ -1,0 +1,86 @@
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.146 s 478.52 tokens/s
+GPU profile prefill [0,1984) ms other=270.632 qkvr=628.184 sliding-attention=399.264 global-attention=71.023 attention-output=279.536 router=45.677 experts=2445.292 expert-unpack=462.515 expert-gather=82.123 expert-gemm=1792.838 expert-scatter=77.856 global-kv-stage=2.330 global-read=53.665 global-merge=2.040 expert-rows=1523712/1597936
+prefill-window [1984,3968) 1984 tokens 4.072 s 487.28 tokens/s
+GPU profile prefill [1984,3968) ms other=264.766 qkvr=400.793 sliding-attention=438.543 global-attention=161.347 attention-output=280.111 router=45.846 experts=2474.145 expert-unpack=465.204 expert-gather=82.306 expert-gemm=1818.573 expert-scatter=77.974 global-kv-stage=4.984 global-read=137.846 global-merge=3.505 expert-rows=1523712/1598464
+prefill-window [3968,5952) 1984 tokens 4.116 s 481.97 tokens/s
+GPU profile prefill [3968,5952) ms other=264.532 qkvr=400.842 sliding-attention=425.924 global-attention=246.423 attention-output=280.177 router=45.719 experts=2446.753 expert-unpack=458.090 expert-gather=81.951 expert-gemm=1798.778 expert-scatter=77.926 global-kv-stage=7.582 global-read=219.489 global-merge=4.397 expert-rows=1523712/1599760
+prefill-window [5952,7936) 1984 tokens 4.266 s 465.09 tokens/s
+GPU profile prefill [5952,7936) ms other=264.842 qkvr=401.123 sliding-attention=435.368 global-attention=337.112 attention-output=280.597 router=46.012 experts=2494.516 expert-unpack=470.844 expert-gather=82.555 expert-gemm=1832.754 expert-scatter=78.323 global-kv-stage=10.187 global-read=306.517 global-merge=5.445 expert-rows=1523712/1599520
+prefill-window [7936,9920) 1984 tokens 4.347 s 456.36 tokens/s
+GPU profile prefill [7936,9920) ms other=265.156 qkvr=400.407 sliding-attention=424.357 global-attention=421.955 attention-output=280.744 router=46.086 experts=2503.006 expert-unpack=476.948 expert-gather=82.721 expert-gemm=1834.898 expert-scatter=78.351 global-kv-stage=12.807 global-read=387.634 global-merge=6.531 expert-rows=1523712/1601584
+prefill-window [9920,11904) 1984 tokens 4.463 s 444.52 tokens/s
+GPU profile prefill [9920,11904) ms other=264.785 qkvr=400.410 sliding-attention=442.278 global-attention=511.285 attention-output=280.513 router=45.912 experts=2512.255 expert-unpack=479.378 expert-gather=83.017 expert-gemm=1840.908 expert-scatter=78.879 global-kv-stage=15.410 global-read=473.234 global-merge=7.668 expert-rows=1523712/1599584
+prefill-window [11904,13888) 1984 tokens 4.528 s 438.12 tokens/s
+GPU profile prefill [11904,13888) ms other=265.328 qkvr=400.554 sliding-attention=425.518 global-attention=600.042 attention-output=280.601 router=45.751 experts=2504.769 expert-unpack=474.943 expert-gather=83.065 expert-gemm=1838.031 expert-scatter=78.636 global-kv-stage=18.038 global-read=558.183 global-merge=8.879 expert-rows=1523712/1600848
+prefill-window [13888,15872) 1984 tokens 4.651 s 426.57 tokens/s
+GPU profile prefill [13888,15872) ms other=264.642 qkvr=400.768 sliding-attention=442.193 global-attention=685.545 attention-output=280.459 router=45.738 experts=2525.614 expert-unpack=482.423 expert-gather=82.955 expert-gemm=1851.671 expert-scatter=78.537 global-kv-stage=20.636 global-read=639.687 global-merge=10.248 expert-rows=1523712/1602240
+prefill-window [15872,17856) 1984 tokens 4.727 s 419.73 tokens/s
+GPU profile prefill [15872,17856) ms other=264.882 qkvr=401.053 sliding-attention=425.687 global-attention=778.849 attention-output=280.551 router=45.840 experts=2523.963 expert-unpack=482.560 expert-gather=83.022 expert-gemm=1849.648 expert-scatter=78.672 global-kv-stage=23.294 global-read=728.903 global-merge=11.708 expert-rows=1523712/1600880
+prefill-window [17856,19840) 1984 tokens 4.843 s 409.65 tokens/s
+GPU profile prefill [17856,19840) ms other=265.166 qkvr=400.869 sliding-attention=449.555 global-attention=867.493 attention-output=281.549 router=46.157 experts=2526.395 expert-unpack=481.784 expert-gather=82.971 expert-gemm=1852.735 expert-scatter=78.797 global-kv-stage=25.877 global-read=813.165 global-merge=13.515 expert-rows=1523712/1600176
+prefill-window [19840,21824) 1984 tokens 5.011 s 395.96 tokens/s
+GPU profile prefill [19840,21824) ms other=265.682 qkvr=407.087 sliding-attention=421.010 global-attention=1084.053 attention-output=281.365 router=46.597 experts=2498.724 expert-unpack=477.049 expert-gather=82.998 expert-gemm=1830.043 expert-scatter=78.555 global-kv-stage=28.503 global-read=1024.817 global-merge=15.782 expert-rows=1523712/1599968
+prefill-window [21824,23808) 1984 tokens 5.021 s 395.13 tokens/s
+GPU profile prefill [21824,23808) ms other=266.526 qkvr=400.668 sliding-attention=441.820 global-attention=1056.119 attention-output=281.031 router=45.803 experts=2523.108 expert-unpack=482.169 expert-gather=83.000 expert-gemm=1849.235 expert-scatter=78.603 global-kv-stage=31.131 global-read=992.109 global-merge=17.939 expert-rows=1523712/1602224
+prefill-window [23808,25792) 1984 tokens 5.092 s 389.60 tokens/s
+GPU profile prefill [23808,25792) ms other=265.934 qkvr=400.818 sliding-attention=428.368 global-attention=1144.338 attention-output=280.953 router=45.895 experts=2520.042 expert-unpack=482.006 expert-gather=83.108 expert-gemm=1846.282 expert-scatter=78.586 global-kv-stage=33.713 global-read=1075.379 global-merge=20.292 expert-rows=1523712/1601312
+prefill-window [25792,27776) 1984 tokens 5.200 s 381.52 tokens/s
+GPU profile prefill [25792,27776) ms other=264.942 qkvr=401.210 sliding-attention=447.272 global-attention=1237.526 attention-output=281.000 router=45.817 experts=2516.436 expert-unpack=478.702 expert-gather=82.792 expert-gemm=1846.203 expert-scatter=78.543 global-kv-stage=36.400 global-read=1163.186 global-merge=22.985 expert-rows=1523712/1602288
+prefill-window [27776,29760) 1984 tokens 5.251 s 377.83 tokens/s
+GPU profile prefill [27776,29760) ms other=264.897 qkvr=400.506 sliding-attention=423.099 global-attention=1326.579 attention-output=280.498 router=45.889 experts=2503.615 expert-unpack=476.513 expert-gather=82.635 expert-gemm=1836.033 expert-scatter=78.400 global-kv-stage=38.957 global-read=1247.342 global-merge=25.310 expert-rows=1523712/1601168
+prefill-window [29760,31744) 1984 tokens 5.379 s 368.83 tokens/s
+GPU profile prefill [29760,31744) ms other=264.698 qkvr=400.168 sliding-attention=441.178 global-attention=1417.524 attention-output=280.701 router=45.919 experts=2522.850 expert-unpack=482.581 expert-gather=83.044 expert-gemm=1848.552 expert-scatter=78.539 global-kv-stage=41.590 global-read=1334.224 global-merge=26.725 expert-rows=1523712/1602080
+prefill-window [31744,33728) 1984 tokens 5.465 s 363.02 tokens/s
+GPU profile prefill [31744,33728) ms other=265.148 qkvr=400.662 sliding-attention=432.217 global-attention=1510.656 attention-output=280.397 router=45.805 experts=2524.271 expert-unpack=482.828 expert-gather=82.641 expert-gemm=1850.567 expert-scatter=78.223 global-kv-stage=44.278 global-read=1421.620 global-merge=29.816 expert-rows=1523712/1604880
+prefill-window [33728,35712) 1984 tokens 5.553 s 357.29 tokens/s
+GPU profile prefill [33728,35712) ms other=265.138 qkvr=401.641 sliding-attention=443.096 global-attention=1600.550 attention-output=280.647 router=45.944 experts=2509.659 expert-unpack=478.734 expert-gather=82.803 expert-gemm=1839.464 expert-scatter=78.510 global-kv-stage=46.821 global-read=1507.120 global-merge=31.631 expert-rows=1523712/1602304
+prefill-window [35712,37696) 1984 tokens 5.632 s 352.26 tokens/s
+GPU profile prefill [35712,37696) ms other=265.191 qkvr=400.610 sliding-attention=433.695 global-attention=1693.304 attention-output=280.518 router=45.883 experts=2506.822 expert-unpack=476.646 expert-gather=82.891 expert-gemm=1838.844 expert-scatter=78.303 global-kv-stage=49.685 global-read=1594.738 global-merge=33.876 expert-rows=1523712/1603552
+prefill-window [37696,39680) 1984 tokens 5.725 s 346.57 tokens/s
+GPU profile prefill [37696,39680) ms other=264.910 qkvr=400.711 sliding-attention=421.811 global-attention=1783.941 attention-output=280.219 router=45.912 experts=2520.991 expert-unpack=482.002 expert-gather=82.724 expert-gemm=1847.672 expert-scatter=78.445 global-kv-stage=52.149 global-read=1680.849 global-merge=35.930 expert-rows=1523712/1602016
+prefill-window [39680,41664) 1984 tokens 5.830 s 340.29 tokens/s
+GPU profile prefill [39680,41664) ms other=265.027 qkvr=400.901 sliding-attention=444.663 global-attention=1872.620 attention-output=280.119 router=45.764 experts=2514.884 expert-unpack=481.690 expert-gather=82.656 expert-gemm=1842.159 expert-scatter=78.275 global-kv-stage=54.676 global-read=1764.631 global-merge=38.350 expert-rows=1523712/1602240
+prefill-window [41664,43648) 1984 tokens 5.894 s 336.59 tokens/s
+GPU profile prefill [41664,43648) ms other=265.013 qkvr=401.017 sliding-attention=423.634 global-attention=1966.652 attention-output=280.367 router=45.878 experts=2505.603 expert-unpack=477.647 expert-gather=83.031 expert-gemm=1836.117 expert-scatter=78.693 global-kv-stage=57.328 global-read=1853.202 global-merge=41.138 expert-rows=1523712/1599376
+prefill-window [43648,45632) 1984 tokens 6.002 s 330.53 tokens/s
+GPU profile prefill [43648,45632) ms other=264.873 qkvr=400.951 sliding-attention=443.404 global-attention=2055.153 attention-output=280.646 router=45.947 experts=2505.263 expert-unpack=476.626 expert-gather=82.775 expert-gemm=1837.273 expert-scatter=78.481 global-kv-stage=59.877 global-read=1936.757 global-merge=43.571 expert-rows=1523712/1601888
+prefill-window [45632,47616) 1984 tokens 6.078 s 326.41 tokens/s
+GPU profile prefill [45632,47616) ms other=264.817 qkvr=399.968 sliding-attention=427.181 global-attention=2144.380 attention-output=280.253 router=46.069 experts=2509.379 expert-unpack=479.714 expert-gather=82.710 expert-gemm=1838.477 expert-scatter=78.402 global-kv-stage=62.476 global-read=2020.925 global-merge=46.048 expert-rows=1523712/1601536
+prefill-window [47616,49600) 1984 tokens 6.194 s 320.30 tokens/s
+GPU profile prefill [47616,49600) ms other=264.954 qkvr=400.642 sliding-attention=442.258 global-attention=2236.065 attention-output=280.496 router=45.778 experts=2517.770 expert-unpack=483.138 expert-gather=82.689 expert-gemm=1843.433 expert-scatter=78.498 global-kv-stage=65.099 global-read=2107.773 global-merge=48.269 expert-rows=1523712/1603840
+prefill-window [49600,51584) 1984 tokens 6.262 s 316.84 tokens/s
+GPU profile prefill [49600,51584) ms other=264.909 qkvr=401.248 sliding-attention=423.972 global-attention=2325.886 attention-output=280.572 router=45.840 experts=2512.997 expert-unpack=479.568 expert-gather=83.210 expert-gemm=1841.408 expert-scatter=78.725 global-kv-stage=67.748 global-read=2192.341 global-merge=50.835 expert-rows=1523712/1598192
+prefill-window [51584,53568) 1984 tokens 6.367 s 311.61 tokens/s
+GPU profile prefill [51584,53568) ms other=264.959 qkvr=400.541 sliding-attention=444.684 global-attention=2418.071 attention-output=280.404 router=45.854 experts=2506.098 expert-unpack=478.188 expert-gather=82.793 expert-gemm=1836.582 expert-scatter=78.502 global-kv-stage=70.369 global-read=2279.005 global-merge=53.739 expert-rows=1523712/1600784
+prefill-window [53568,55552) 1984 tokens 6.450 s 307.60 tokens/s
+GPU profile prefill [53568,55552) ms other=264.912 qkvr=400.939 sliding-attention=431.476 global-attention=2506.746 attention-output=280.477 router=45.999 experts=2513.030 expert-unpack=480.521 expert-gather=82.759 expert-gemm=1841.115 expert-scatter=78.476 global-kv-stage=72.966 global-read=2363.052 global-merge=55.713 expert-rows=1523712/1601488
+prefill-window [55552,57536) 1984 tokens 6.549 s 302.96 tokens/s
+GPU profile prefill [55552,57536) ms other=265.291 qkvr=400.490 sliding-attention=438.507 global-attention=2597.428 attention-output=280.536 router=45.890 experts=2514.404 expert-unpack=481.197 expert-gather=82.858 expert-gemm=1842.005 expert-scatter=78.300 global-kv-stage=75.685 global-read=2449.279 global-merge=57.516 expert-rows=1523712/1601552
+prefill-window [57536,59520) 1984 tokens 6.616 s 299.88 tokens/s
+GPU profile prefill [57536,59520) ms other=265.068 qkvr=400.892 sliding-attention=421.626 global-attention=2686.810 attention-output=280.349 router=45.867 experts=2509.018 expert-unpack=479.162 expert-gather=82.923 expert-gemm=1838.427 expert-scatter=78.484 global-kv-stage=78.257 global-read=2533.795 global-merge=59.774 expert-rows=1523712/1601136
+prefill-window [59520,61504) 1984 tokens 6.722 s 295.14 tokens/s
+GPU profile prefill [59520,61504) ms other=264.797 qkvr=400.890 sliding-attention=447.348 global-attention=2776.130 attention-output=280.347 router=46.441 experts=2499.994 expert-unpack=476.504 expert-gather=82.967 expert-gemm=1832.022 expert-scatter=78.445 global-kv-stage=80.891 global-read=2618.206 global-merge=62.066 expert-rows=1523712/1600480
+prefill-window [61504,63488) 1984 tokens 6.810 s 291.32 tokens/s
+GPU profile prefill [61504,63488) ms other=264.628 qkvr=400.646 sliding-attention=426.121 global-attention=2868.633 attention-output=280.294 router=45.975 experts=2517.797 expert-unpack=480.527 expert-gather=82.757 expert-gemm=1845.983 expert-scatter=78.440 global-kv-stage=83.532 global-read=2706.093 global-merge=64.021 expert-rows=1523712/1603408
+prefill-window [63488,65408) 1920 tokens 6.687 s 287.12 tokens/s
+GPU profile prefill [63488,65408) ms other=257.947 qkvr=383.703 sliding-attention=417.795 global-attention=2844.382 attention-output=259.581 router=44.711 experts=2472.757 expert-unpack=481.471 expert-gather=80.720 expert-gemm=1805.016 expert-scatter=76.480 global-kv-stage=86.019 global-read=2694.632 global-merge=49.235 expert-rows=1474560/1552160
+prefill [0,65408) 65408 tokens 179.953 s 363.47 tokens/s
+GPU profile prefill, other 265.000 ms/batch
+GPU profile prefill, QKVR projections/norms 407.331 ms/batch
+GPU profile prefill, sliding attention scores 432.573 ms/batch
+GPU profile prefill, global attention scores 1510.140 ms/batch
+GPU profile prefill, attention gate/output 279.897 ms/batch
+GPU profile prefill, router 45.885 ms/batch
+GPU profile prefill, expert projections/activation 2506.128 ms/batch
+GPU profile prefill, expert unpack 477.875 ms/batch
+GPU profile prefill, expert gather 82.733 ms/batch
+GPU profile prefill, expert GEMM 1837.083 ms/batch
+GPU profile prefill, expert scatter 78.390 ms/batch
+GPU profile prefill, global KV staging 44.221 ms/batch
+GPU profile prefill, global packed-half attention 1420.588 ms/batch
+GPU profile prefill, global partial merge 30.439 ms/batch

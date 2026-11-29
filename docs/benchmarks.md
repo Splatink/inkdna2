@@ -711,3 +711,60 @@ Both builds selected greedy ID 155452 before forced decode. Across
 the prompt logits, RMSE was 0.4934 and nine top-ten IDs matched.
 The normalized aggregate expert count distance was 0.258%.
 [Combined 64K run](results/rdna2-daslab-expert-transpose-compact-64k.txt)
+
+### Live late-context attention replay and profiling
+
+The replay runs the eight-query kernel from `bd2d8b7` on the first
+global attention visit that reaches the selected prefill slice.
+Both reads use the same live queries, packed Q8_0 cache, relative
+queries and weights, sink scores and positions. They use the same
+merge kernel and compare each merged FP32 value before the attention
+gate. The check fails on a bitwise difference, a nonfinite value,
+or a slice start the run never reaches.
+
+The eight- and sixteen-query kernels matched bit for bit at visit
+5, positions 64,512–64,640, in the 1,920-token final batch. The
+128-query slice used 64 splits, a 74,800-byte device-prefix pitch
+and a 17,750,992-byte staged-tail pitch. All 393,216 values were
+finite. [Live replay record](results/rdna2-daslab-q8-live-replay-64k.txt)
+
+The stage profile uses HIP events for the host-to-device KV copy,
+the packed-half attention kernel, and the partial merge.
+The global-attention total also includes KV writes and gaps between
+events. Capture the replay, profile, and throughput in separate runs.
+
+The instrumented DASLab runs used the RX 6750 XT and HIP 7.15,
+starting from empty context with 65,408 raw `LICENSE` tokens, batch
+1,984, 65,536 capacity, global Q8_0 and sliding FP32 KV, and no
+decode. Prefill kept 10,001 MiB of weights in VRAM, with 275 device
+KV positions and 65,261 mapped host positions per global visit.
+The shared KV staging buffer was 135 MiB.
+
+| Prompt positions | KV staging | Packed-half attention | Partial merge | All global attention | All expert work |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0–1,984 | 2.330 ms | 53.665 ms | 2.040 ms | 71.023 ms | 2,445.292 ms |
+| 61,504–63,488 | 83.532 ms | 2,706.093 ms | 64.021 ms | 2,868.633 ms | 2,517.797 ms |
+| 63,488–65,408 | 86.019 ms | 2,694.632 ms | 49.235 ms | 2,844.382 ms | 2,472.757 ms |
+
+The packed-half kernel accounts for 94.7% of global attention time
+in the final window. Expert GEMM alone accounts for 1.805 s in
+that window. The target budget for the 1,920 tokens is 3.840 s.
+[Stage profile](results/rdna2-daslab-late-attention-profile-64k.txt)
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/baseline"
+git archive bd2d8b7 | tar -x -C "$work/baseline"
+INK_ROCBLAS=1 "$work/baseline/build.sh"
+INK_ROCBLAS=1 ./build.sh
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+export INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 INK_KV_DEVICE_TOKENS=275
+export INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384
+args=(bench --model "$model" --q8-kv --adaptive-kv --blas-prefill
+      --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984
+      --report-every 1984 --decode-report-every 32)
+INK_Q8_PREFILL_REPLAY="$work/baseline/build/kernels.co" INK_Q8_PREFILL_REPLAY_AT=64512 \
+  ./run.sh "${args[@]}" -n 0 > "$work/replay.log" 2>&1
+INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1 \
+  ./run.sh "${args[@]}" -n 0 > "$work/profile.log" 2>&1
+```
