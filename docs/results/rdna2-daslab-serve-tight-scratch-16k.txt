@@ -1,0 +1,54 @@
+RX 6750 XT, HIP 7.15, INK_ROCBLAS=1, default DASLab IQ3_S.
+InkDNA2 d73d199 with a 50,816-float temporary arena per token.
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-kv </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 120 MiB
+Q8_0 full-attention cache per visit 7297 device tokens, 58239 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=16384 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=7297 host=58239 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 4.184867 s 489.38 t/s
+Serve benchmark prefill-window [2048,4096) 4.068265 s 503.41 t/s
+Serve benchmark prefill-window [4096,6144) 4.114828 s 497.71 t/s
+Serve benchmark prefill-window [6144,8192) 4.273625 s 479.22 t/s
+Serve benchmark prefill-window [8192,10240) 4.339707 s 471.92 t/s
+Serve benchmark prefill-window [10240,12288) 4.403948 s 465.04 t/s
+Serve benchmark prefill-window [12288,14336) 4.498221 s 455.29 t/s
+Serve benchmark prefill-window [14336,16384) 4.610734 s 444.18 t/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Serve benchmark decode-window [16384,16416) 1.203985 s 26.58 t/s
+Serve benchmark decode-window [16416,16448) 1.197272 s 26.73 t/s
+Serve benchmark decode-window [16448,16480) 1.198778 s 26.69 t/s
+Serve benchmark decode-window [16480,16511) 1.160283 s 26.72 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=34.494195 s first-token=35.519374 s decode=4.760318 s migration=1.024519 s device=65536 host=0
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 126 MiB
+Q8_0 full-attention cache per visit 4818 device tokens, 60718 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+Serve benchmark request=2 prompt=16384 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=4818 host=60718 reload=1.143415 s
+Serve benchmark prefill-window [0,2048) 3.882805 s 527.45 t/s
+Serve benchmark prefill-window [2048,4096) 4.068556 s 503.37 t/s
+Serve benchmark prefill-window [4096,6144) 4.121455 s 496.91 t/s
+Serve benchmark prefill-window [6144,8192) 4.286360 s 477.79 t/s
+Serve benchmark prefill-window [8192,10240) 4.342412 s 471.63 t/s
+Serve benchmark prefill-window [10240,12288) 4.409133 s 464.49 t/s
+Serve benchmark prefill-window [12288,14336) 4.504037 s 454.70 t/s
+Serve benchmark prefill-window [14336,16384) 4.613556 s 443.91 t/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Serve benchmark decode-window [16384,16416) 1.205028 s 26.56 t/s
+Serve benchmark decode-window [16416,16448) 1.202804 s 26.60 t/s
+Serve benchmark decode-window [16448,16480) 1.199442 s 26.68 t/s
+Serve benchmark decode-window [16480,16511) 1.160535 s 26.71 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=34.228314 s first-token=36.408703 s decode=4.767809 s migration=1.036225 s device=65536 host=0
+
+$ python3 tests/bench-serve.py --prompt-tokens 16384 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 35.605158, "total_seconds": 40.289522, "reply_sha256": "bfcf7353e5e014425d107220a0e598dfdbf38b13193603b0c3cd730c8b006e99"}
+{"trial": 2, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 36.496006, "total_seconds": 41.187372, "reply_sha256": "bfcf7353e5e014425d107220a0e598dfdbf38b13193603b0c3cd730c8b006e99"}

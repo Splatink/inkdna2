@@ -15,6 +15,10 @@ typedef struct {
     size_t used, limit;
 } Arena;
 
+// The loop FFN retains the state and four messages while allocating its
+// normalized and mixed inputs, router, expert projections, and outputs.
+enum { temporary_per_token = 10 * width + experts + selected * (inner + width) };
+
 enum {
     PROFILE_MISC,
     PROFILE_ATTN_PROJECTIONS,
@@ -1569,7 +1573,11 @@ Engine *engine_open(const Gguf *model, EngineOptions opt) {
     prepare_kernels(e, opt.kernels);
     if (!opt.gpu_kv)
         upload_weights(e, false, nullptr);
-    e->temporary.limit = (size_t)batch * 64000;
+    e->temporary.limit = (size_t)batch * temporary_per_token;
+#ifdef INK_ROCBLAS
+    if (e->blas_attention_f16 && !e->q8_flash_half)
+        e->temporary.limit = (size_t)batch * 64000;
+#endif
     e->persistent.limit = (size_t)batch * width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);
@@ -1667,7 +1675,7 @@ bool engine_prepare_decode(Engine *e, int tokens) {
     release_gpu(e, e->persistent.base);
     release_gpu(e, e->partials);
     release_gpu(e, e->bias);
-    e->temporary.limit = 64000;
+    e->temporary.limit = temporary_per_token;
     e->persistent.limit = width * 12;
     e->temporary.base = GPU(float, e->temporary.limit);
     e->persistent.base = GPU(float, e->persistent.limit);

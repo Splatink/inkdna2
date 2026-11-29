@@ -89,6 +89,39 @@ INK_ROCBLAS=1 ./build.sh
 ./build/inkdna test inference
 ```
 
+### Scratch capacity and adaptive KV reloads
+
+The loop FFN bounds the activation workspace at 50,816 FP32 values per
+batch token, which saves 103 MiB at batch 2,048. The optional half-input
+rocBLAS attention path retains the larger workspace for its probabilities.
+The matched API trials below used the row sort in `d73d199`, the default
+DASLab IQ3_S GGUF, 16,384 prompt tokens from position zero, 128 greedy
+tokens, batch 2,048, global Q8_0 and sliding FP32. All four requests kept
+10,001 MiB of weights in VRAM and migrated to 65,536 device positions per
+global visit before decode. Each pair used one serving process.
+
+| Temporary FP32 values per token | Trial | Device / host positions before prefill | Staging | Mean prefill / slowest window (t/s) | Mean decode / slowest window (t/s) | Reload / migration (s) | Client first content (s) | Client total (s) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64,000 | 1 | 275 / 65,261 | 135 MiB | 473.68 / 443.22 | 26.66 / 26.58 | 0 / 1.04 | 35.72 | 40.41 |
+| 64,000 | 2 | 6,264 / 59,272 | <1 MiB | 363.37 / 233.06 | 26.69 / 26.57 | 1.13 / 1.03 | 47.34 | 52.02 |
+| 50,816 | 1 | 7,297 / 58,239 | 120 MiB | 474.98 / 444.18 | 26.68 / 26.58 | 0 / 1.02 | 35.61 | 40.29 |
+| 50,816 | 2 | 4,818 / 60,718 | 126 MiB | 478.67 / 443.91 | 26.64 / 26.56 | 1.14 / 1.04 | 36.50 | 41.19 |
+
+The tighter arena kept enough staging for the entire active host tail
+after reloading. The repeated request spent 10.83 s less end to end,
+and the streamed output hash matched across all four trials.
+[64,000-value control](results/rdna2-daslab-serve-repeat.txt),
+[50,816-value run](results/rdna2-daslab-serve-tight-scratch-16k.txt)
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-kv </dev/null
+```
+
+```sh
+python3 tests/bench-serve.py --prompt-tokens 16384 --generate 128 --repeat 2
+```
+
 ### Packed-half prefill key spans
 
 Use the tuned HIP code object on both sides to isolate the key span.
