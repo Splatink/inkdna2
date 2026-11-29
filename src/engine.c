@@ -960,8 +960,8 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
     int values = e->n * heads * head_dim;
     float *result = TEMP(values);
     int offset = 0;
-    bool flash_half = e->q8_flash_half && attention_cache.q8 && e->n >= query_tile;
-    enum { flash_span = 1024 };
+    enum { flash_min_batch = 8, flash_span = 1024 };
+    bool flash_half = e->q8_flash_half && !window && attention_cache.q8 && e->n >= flash_min_batch;
 #ifdef INK_ROCBLAS
     int keys_in_batch = e->next_pos + e->n;
     int expanded_heads = 0;
@@ -1029,7 +1029,7 @@ static void attention(Engine *e, const Layer *l, SequenceLayer *s, float *const 
         }
 #endif
         if (flash_half) {
-            LAUNCH(attention_prefill_q8_half, kv_heads, GRID(count, query_tile), splits, query_tile * wave, 1,
+            LAUNCH(attention_prefill_q8_half, kv_heads, GRID(count, q8_query_tile), splits, q8_query_tile * wave, 1,
                    &e->partials, &attention_cache, &query, &rel_slice, (void *)&l->rel_bias,
                    &sink_slice, &e->position_gpu, &offset, &count, ARG(int, flash_span));
         } else if (tiled_decode) {

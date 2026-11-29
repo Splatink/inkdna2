@@ -456,3 +456,114 @@ INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
   --decode-report-every 32 -n 128 > /tmp/inkdna2-flash-64k.log 2>&1
 ./tests/check-bench.py /tmp/inkdna2-flash-64k.log
 ```
+
+### Profile of the shared-tile kernel
+
+A separate `INK_PROFILE=1` run at `bd2d8b7` used the preceding 64K
+command with 65,408 prompt tokens, empty initial context, 2,048-token
+batches, 128 greedy decode steps, global Q8_0 and sliding FP32 KV.
+It kept 10,001 MiB of weights in VRAM and staged the 65,261 mapped
+positions per visit in a shared 135 MiB device buffer. GPU event
+totals include any host submission gaps between recorded events.
+
+| Prefill positions | Global attention | Sliding attention | Expert projections and activation |
+| --- | ---: | ---: | ---: |
+| 0–2,048 | 0.081 s | 0.414 s | 3.260 s |
+| 18,432–20,480 | 1.077 s | 0.435 s | 3.305 s |
+| 61,440–63,488 | 3.452 s | 0.454 s | 3.296 s |
+| 63,488–65,408 | 3.329 s | 0.417 s | 3.199 s |
+
+Global attention exceeds expert time in the final three windows.
+At 61,440–63,488 positions it took 3.452 s versus 8.887 s in the
+earlier FP32 rocBLAS global-attention profile with the same Q8_0 cache.
+The two categories together account for 6.749 s out of 8.201 s in
+that window.
+[Shared-tile GPU event log](results/rdna2-daslab-q8-shared-tiles-64k-profile.txt)
+
+### Wider packed-half query tiles and linear cache reads
+
+The packed-half kernel now shares each K/V tile across 16 prompt
+positions and all three query heads per KV head. It computes the
+device-prefix and tail base addresses per workgroup and indexes
+global rows directly. Each K pair uses one FP16 scale and a single
+two-byte load for its Q8_0 codes. The kernel still expands KV to
+FP16 and uses FP32 accumulators for both dot products.
+
+For the end-to-end comparison, both builds start from empty context
+and use the same 65,408 prompt IDs and 128 forced continuation IDs.
+The continuation extends the repeated raw `LICENSE` token stream.
+Batch and prefill reporting windows are 1,984 tokens. Global KV is
+Q8_0, sliding KV is FP32, and decode uses four keys per wave with
+384-key splits. The batch leaves enough VRAM to stage the full
+mapped tail. All three runs kept 10,001 MiB of weights on the GPU,
+with 275 device positions and 65,261 mapped positions per global
+visit during prefill. The shared staging buffer was 135 MiB.
+Each run moved all global KV to VRAM before timing decode.
+
+| Kernel | Mean prefill | Slowest prefill window | Mean forced decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| Eight query positions, `bd2d8b7` | 308.55 t/s | 243.37 t/s | 25.21 t/s | 25.12 t/s |
+| Eight query positions, repeat | 308.40 t/s | 243.27 t/s | 25.21 t/s | 25.10 t/s |
+| Sixteen query positions and linear KV reads | 321.35 t/s | 259.18 t/s | 25.23 t/s | 25.16 t/s |
+
+Compared with the first baseline, the updated run raised mean
+prefill by 4.1% and the slowest window by 6.5%. It covered all
+65,536 positions and passed the sustained decode threshold on the
+forced IDs. The 500 t/s prefill threshold remains open.
+[Eight-position run](results/rdna2-daslab-q8-eight-query-64k.txt) ·
+[Eight-position repeat](results/rdna2-daslab-q8-eight-query-64k-repeat.txt) ·
+[Sixteen-position run](results/rdna2-daslab-q8-sixteen-query-64k.txt)
+
+The isolated read and merge probe produced bitwise-identical
+attention output across all six cases, including a split cache
+with a separate prefix allocation and a pitched tail. With 65,408
+prior positions and 128 queries, the split-cache medians were
+27.215 ms and 23.091 ms across three timed trials per kernel. Each
+trial averaged five read and merge calls.
+[Attention probe](results/rdna2-q8-prefill-query-tile-probe.txt)
+
+The Unsloth UD-Q2_K_XL regression used 50 newline-terminated copies
+of the multilingual prompt in `tests/verify-inference.sh` (1,200
+tokens), followed by eight greedy outputs. It started with empty
+context at capacity 4,096 with batch 512, global Q8_0 and sliding
+FP32 KV, native projections, `INK_KV_DEVICE_TOKENS=0`, and the
+three attention settings below. A separate DASLab run used the same
+setup with `INK_KV_DEVICE_TOKENS=8` to stage the mapped tail. Both
+checks produced bitwise-identical prompt logits, matching aggregate
+expert counts and identical generated text between builds. The
+standard inference suite and both GGUF quant checks passed.
+
+At 65,408 DASLab prompt tokens, all three runs selected greedy ID
+155452 from the prompt logits before replaying the forced IDs. The
+updated run had logit RMSE 0.5172 and nine shared top-ten IDs against
+the first baseline. The baseline repeat had RMSE 0.1231 and shared
+all ten IDs against the first baseline. Normalized L1 distances
+between aggregate expert counts over all visits were 0.269% for
+the updated run and 0.315% for the baseline repeat. The distances
+use twice the total number of selections as the denominator.
+These measurements leave exact long-context model parity open.
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/baseline"
+git archive bd2d8b7 | tar -x -C "$work/baseline"
+INK_ROCBLAS=1 "$work/baseline/build.sh"
+INK_ROCBLAS=1 ./build.sh
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+./run.sh tokenize --model "$model" --raw --file LICENSE |
+  python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
+  > "$work/decode.ids"
+for name in baseline updated repeat; do
+  tree="$work/baseline"
+  if [ "$name" = updated ]; then tree=.; fi
+  INK_KV_DEVICE_TOKENS=275 INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
+    "$tree/run.sh" bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+    --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984 --report-every 1984 \
+    --decode-report-every 32 --decode-ids "$work/decode.ids" \
+    --dump-logits "$work/$name.logits" --record-experts "$work/$name.experts" \
+    > "$work/$name.log" 2>&1
+done
+cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-prefill.c \
+  -lamdhip64 -lm -o "$work/bench-q8-prefill"
+"$work/bench-q8-prefill" "$work/baseline/build/kernels.co" build/kernels.co
+```

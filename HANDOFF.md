@@ -151,6 +151,15 @@ other GPU workloads running.
 
 ## Session checkpoint
 
+The packed-half global prefill path now uses 16 query positions per
+workgroup and linear Q8_0 cache addressing. On the matched DASLab
+`LICENSE` run from empty context with batch 1,984, 65,408 prompt IDs,
+128 forced decode IDs, global Q8_0 and sliding FP32 KV, it reached
+65,536 positions. Mean prefill and its slowest window were 321.35
+and 259.18 tokens/s. Mean forced decode and its slowest window were
+25.23 and 25.16 tokens/s. The 500-token/s prefill gate remains open.
+[Matched runs and verification](docs/benchmarks.md#wider-packed-half-query-tiles-and-linear-cache-reads)
+
 The DASLab 64K configuration that passed the decode gate uses
 `INK_Q8_EXPAND_ONCE=1`, `INK_Q8_DECODE_TILE=1`, and `INK_Q8_DECODE_SPAN=384` with
 `--q8-kv --adaptive-kv --blas-prefill`. It reached 65,536 positions,
@@ -158,7 +167,7 @@ averaged 240.68 prompt and 26.28 decode tokens/s, and passed the
 25-token/s decode window gate. The minimum prefill window was
 147.74 tokens/s. [Full run](docs/results/rdna2-daslab-q8-span384-64k.txt)
 
-The updated native packed-half prefill path uses `INK_Q8_FLASH_F16=1`
+The shared-tile packed-half prefill path uses `INK_Q8_FLASH_F16=1`
 in place of `INK_Q8_EXPAND_ONCE=1`. With empty initial context,
 65,408 prompt tokens, batch 2,048, 128 greedy decode steps, global
 Q8_0 KV and FP32 sliding KV, it averaged 312.32 prompt and 24.30
@@ -169,9 +178,13 @@ this path. A 1,200-token DASLab parity check matched prompt logits
 bit for bit and matched the text from eight greedy tokens.
 [64K command and benchmark record](docs/benchmarks.md#native-packed-half-flash-at-64k)
 
-Profile the updated native path with `INK_PROFILE=1` to compare
-late-window global attention and expert time. Use fixed continuation
-IDs to align the workload in a repeat decode comparison.
+The shared-tile profile at `bd2d8b7` measured 3.452 s of global
+attention and 3.296 s of expert work at positions 61,440–63,488.
+The first window spent 0.081 s in global attention and 3.260 s in
+experts. Both categories need further work to reach 500 prompt
+tokens/s throughout 64K.
+[Shared-tile profile](docs/benchmarks.md#profile-of-the-shared-tile-kernel)
+
 The 64K half-input rocBLAS trial has a
 [partial log](docs/results/rdna2-daslab-q8-f16-attention-64k-partial.txt)
 of completed prefill windows.

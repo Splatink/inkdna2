@@ -893,25 +893,36 @@ __device__ __forceinline__ float dot_pair(uint32_t a, uint32_t b, float sum) {
                                  __builtin_bit_cast(HalfPair, b), sum, false);
 }
 
+// Global attention positions are linear and never wrap around the cache.
+__device__ __forceinline__ const uint8_t *q8_global_row(const uint8_t *prefix, const uint8_t *tail,
+                                                       int resident, int key) {
+    if (key < resident) return prefix + (size_t)key * q8_head_bytes;
+    return tail + (size_t)(key - resident) * q8_head_bytes;
+}
+
 extern "C" __global__ void attention_prefill_q8_half(
     float *partial, Cache cache, const float *q, const float *relative_query, const float *table,
     const float *sinks, const int *position, int offset, int batch, int split_span) {
-    enum { key_tile = wave, group_size = heads / kv_heads, queries = query_tile * group_size,
+    enum { key_tile = wave, group_size = heads / kv_heads, queries = q8_query_tile * group_size,
            pairs = head_dim / 2 };
     int start = *position + offset;
-    int kv_head = blockIdx.x, token0 = blockIdx.y * query_tile;
+    int kv_head = blockIdx.x, token0 = blockIdx.y * q8_query_tile;
     int split = blockIdx.z, lane = threadIdx.x % wave, wave_id = threadIdx.x / wave;
     int lower = split * split_span;
-    int upper = min(start + min(batch, token0 + query_tile), lower + split_span);
+    int upper = min(start + min(batch, token0 + q8_query_tile), lower + split_span);
     int query0 = kv_head * group_size;
-    // Each wave reuses the same key and value fragments for three queries.
-    // Keep both tiles live so one barrier publishes the expanded rows.
+    const uint8_t *prefix = (const uint8_t *)cache.device;
+    const uint8_t *tail = (const uint8_t *)cache.tail;
+    if (prefix) prefix += (size_t)kv_head * cache.resident * q8_head_bytes;
+    if (tail) tail += (size_t)kv_head * cache.tail_capacity * q8_head_bytes;
+    // Sixteen waves share each expanded K/V tile. Each wave uses its
+    // fragments for three queries sharing the KV head.
     __shared__ uint32_t keys[pairs][key_tile + 1];
     __shared__ uint32_t values[key_tile / 2][head_dim];
     __shared__ uint32_t query[queries][pairs];
     __shared__ uint32_t probability[queries][key_tile / 2];
 
-    for (int i = threadIdx.x; i < queries * pairs; i += query_tile * wave) {
+    for (int i = threadIdx.x; i < queries * pairs; i += q8_query_tile * wave) {
         int slot = i / pairs, pair = i % pairs;
         int token = token0 + slot / group_size;
         int head = query0 + slot % group_size;
@@ -922,7 +933,7 @@ extern "C" __global__ void attention_prefill_q8_half(
     float high[group_size], total[group_size], numerator[group_size][head_dim / wave] = {{0}};
     #pragma unroll
     for (int j = 0; j < group_size; ++j) {
-        int slot = wave_id + j * query_tile;
+        int slot = wave_id + j * q8_query_tile;
         int token = token0 + slot / group_size;
         int head = query0 + slot % group_size;
         bool include_sink = split == 0 && token < batch;
@@ -930,17 +941,21 @@ extern "C" __global__ void attention_prefill_q8_half(
         total[j] = include_sink ? 1.f : 0.f;
     }
     for (int base = lower; base < upper; base += key_tile) {
-        for (int i = threadIdx.x; i < key_tile * pairs; i += query_tile * wave) {
+        for (int i = threadIdx.x; i < key_tile * pairs; i += q8_query_tile * wave) {
             int key = base + i / pairs, pair = i % pairs;
-            const void *row = cache_row(cache, min(key, upper - 1), kv_head);
-            keys[pair][i / pairs] =
-                pack_pair(cache_value(row, pair * 2, true), cache_value(row, pair * 2 + 1, true));
+            const uint8_t *row = q8_global_row(prefix, tail, cache.resident, min(key, upper - 1));
+            // Q8_0 rows and blocks are 2-byte aligned. A key pair shares
+            // one scale and its two codes can be loaded together.
+            const uint8_t *block = row + pair / (wave / 2) * 34;
+            float scale = __half2float(__ushort_as_half(*(const uint16_t *)block));
+            uint16_t codes = *(const uint16_t *)(block + 2 + pair % (wave / 2) * 2);
+            keys[pair][i / pairs] = pack_pair(scale * (int8_t)(codes & 255), scale * (int8_t)(codes >> 8));
         }
-        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += query_tile * wave) {
+        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += q8_query_tile * wave) {
             int pair = i / head_dim, feature = i % head_dim;
             int key = base + 2 * pair;
-            const void *a = cache_row(cache, min(key, upper - 1), kv_head);
-            const void *b = cache_row(cache, min(key + 1, upper - 1), kv_head);
+            const void *a = q8_global_row(prefix, tail, cache.resident, min(key, upper - 1));
+            const void *b = q8_global_row(prefix, tail, cache.resident, min(key + 1, upper - 1));
             values[pair][feature] = pack_pair(cache_value(a, head_dim + feature, true),
                                               cache_value(b, head_dim + feature, true));
         }
@@ -951,11 +966,11 @@ extern "C" __global__ void attention_prefill_q8_half(
             uint32_t key = keys[d][lane];
             #pragma unroll
             for (int j = 0; j < group_size; ++j)
-                scores[j] = dot_pair(query[wave_id + j * query_tile][d], key, scores[j]);
+                scores[j] = dot_pair(query[wave_id + j * q8_query_tile][d], key, scores[j]);
         }
         #pragma unroll
         for (int j = 0; j < group_size; ++j) {
-            int slot = wave_id + j * query_tile;
+            int slot = wave_id + j * q8_query_tile;
             int token = token0 + slot / group_size;
             int head = query0 + slot % group_size;
             int distance = start + token - base - lane;
@@ -988,7 +1003,7 @@ extern "C" __global__ void attention_prefill_q8_half(
             uint32_t pair_probability[group_size];
             #pragma unroll
             for (int j = 0; j < group_size; ++j)
-                pair_probability[j] = probability[wave_id + j * query_tile][key];
+                pair_probability[j] = probability[wave_id + j * q8_query_tile][key];
             #pragma unroll
             for (int d = 0; d < head_dim / wave; ++d) {
                 uint32_t value = values[key][lane + d * wave];
@@ -1001,7 +1016,7 @@ extern "C" __global__ void attention_prefill_q8_half(
     }
     #pragma unroll
     for (int j = 0; j < group_size; ++j) {
-        int slot = wave_id + j * query_tile;
+        int slot = wave_id + j * q8_query_tile;
         int token = token0 + slot / group_size;
         int head = query0 + slot % group_size;
         if (token >= batch) continue;

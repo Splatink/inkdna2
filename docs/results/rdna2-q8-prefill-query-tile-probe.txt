@@ -1,0 +1,25 @@
+Secondary CUID not available: AMDCUID support not enabled.
+prior   251, batch  71, split cache
+trial 1: baseline 0.116 ms, candidate 0.097 ms, max delta 0
+trial 2: baseline 0.114 ms, candidate 0.096 ms, max delta 0
+trial 3: baseline 0.114 ms, candidate 0.095 ms, max delta 0
+prior  1019, batch   9, resident cache
+trial 1: baseline 0.191 ms, candidate 0.175 ms, max delta 0
+trial 2: baseline 0.182 ms, candidate 0.174 ms, max delta 0
+trial 3: baseline 0.182 ms, candidate 0.174 ms, max delta 0
+prior  1919, batch 128, resident cache
+trial 1: baseline 0.939 ms, candidate 0.850 ms, max delta 0
+trial 2: baseline 0.941 ms, candidate 0.846 ms, max delta 0
+trial 3: baseline 0.930 ms, candidate 0.847 ms, max delta 0
+prior 32768, batch 128, resident cache
+trial 1: baseline 13.983 ms, candidate 11.910 ms, max delta 0
+trial 2: baseline 14.008 ms, candidate 11.901 ms, max delta 0
+trial 3: baseline 14.013 ms, candidate 11.902 ms, max delta 0
+prior 65408, batch 128, resident cache
+trial 1: baseline 28.883 ms, candidate 23.587 ms, max delta 0
+trial 2: baseline 27.158 ms, candidate 23.080 ms, max delta 0
+trial 3: baseline 27.273 ms, candidate 23.127 ms, max delta 0
+prior 65408, batch 128, split cache
+trial 1: baseline 27.215 ms, candidate 23.085 ms, max delta 0
+trial 2: baseline 27.167 ms, candidate 23.091 ms, max delta 0
+trial 3: baseline 27.279 ms, candidate 23.114 ms, max delta 0
