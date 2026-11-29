@@ -1809,6 +1809,9 @@ int engine_position(const Engine *e) {
 int engine_vocab(const Engine *e) {
     return e->vocab;
 }
+int engine_global_kv_device_tokens(const Engine *e) {
+    return e->sequence[5].cache.resident;
+}
 
 void engine_reset(Engine *e) {
     if (!e->next_pos)

@@ -19,5 +19,6 @@ void engine_profile_window(Engine *e, const char *phase, int start, int count);
 void engine_close(Engine *e);
 int engine_position(const Engine *e);
 int engine_vocab(const Engine *e);
+int engine_global_kv_device_tokens(const Engine *e);
 void engine_submit(Engine *e, const int *tokens, int count, float *logits);
 #endif

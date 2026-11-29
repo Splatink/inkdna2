@@ -7,9 +7,9 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The next milestone is the [ncurses dashboard redesign](#next-milestone-ncurses-dashboard).
-The [session checkpoint](#session-checkpoint) records the current 64K
-baseline and the remaining prefill target.
+The ncurses dashboard milestone is complete. Resume the
+[deferred prefill optimization](#deferred-prefill-optimization) from
+the current 64K baseline in the [session checkpoint](#session-checkpoint).
 
 ```sh
 ./build.sh
@@ -47,32 +47,32 @@ test covers stream framing, tool round trips, and fresh context between
 requests. A live OpenCode run verified streamed reasoning and text.
 [API configuration and smoke tests](README.md#use-the-api)
 
-## Next milestone: ncurses dashboard
+## ncurses dashboard verification
 
-Redesign the serve TUI as an ncurses dashboard with bordered panels.
-Start in [src/tui.c](src/tui.c) and reuse the hardware sampling in
-[src/telemetry.c](src/telemetry.c) and the request progress in
-[src/server.c](src/server.c).
+On the RX 6750 XT with the default DASLab model, a PTY run exercised the
+idle, prefill, and decode views. It shrank the terminal to 40×10, expanded
+it again, and stopped the server with Ctrl+C. The active request started
+with empty context and used 2,786 prompt tokens and 64 generated tokens,
+with a 1,024-token prefill batch limit, global Q8_0 KV and sliding FP32 KV.
+The displayed global placement was 25,195 VRAM tokens and 40,341 mapped
+host tokens per visit for that run.
 
-- Put server status, model name, listening addresses, and request counts
-  in an overview panel. Show active prefill or decode progress, context
-  use, batch size, and KV precision and placement in the inference panel.
-- Give CPU, RAM, GPU, and VRAM current readings and compact history graphs.
-  Plot prefill and decode rates separately in tokens/s. Label recent
-  samples and request averages clearly, and show unavailable telemetry
-  distinctly from zero.
-- Place important engine and server warnings and errors below the stats.
-  Include actionable messages such as failed listener binds, model load
-  failures, and GPU errors. Terminal mode currently redirects stderr to
-  `/dev/null` when it points at the terminal. Route important diagnostics
-  into the dashboard and preserve stderr logging in headless mode.
-  Ensure fatal errors remain readable after ncurses restores the terminal.
-- Keep the overview readable on small terminals and after resize. Verify
-  the idle view, active requests, the diagnostics panel, and Ctrl+C
-  shutdown in a PTY. Exercise a listener failure and check the same
-  diagnostic in headless mode. Run `python3 tests/test-api.py` against
-  the dashboard server to check that rendering and diagnostics coexist
-  with streaming and tool calls.
+Build and run `./build/inkdna serve --localhost-only` in a terminal.
+From another terminal run `python3 tests/test-api.py`. The smoke suite
+passed with the dashboard active, including streaming and tool round trips
+across all three API endpoints. To reproduce the warning during the smoke
+test, start this in a separate terminal before launching the server:
+
+```sh
+python3 -c 'import socket; s = socket.socket(socket.AF_INET6); s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1); s.bind(("::1", 3987)); s.listen(); input("Press Enter to release IPv6 loopback")'
+```
+
+The test used IPv4 while the IPv6 warning stayed in the diagnostics panel.
+Running with stdin redirected from `/dev/null` writes the same warning to
+stderr. With both loopback ports occupied, both bind errors were readable
+after terminal restoration and in headless stderr. A missing GGUF and a
+HIP device failure also printed their fatal messages after terminal
+restoration.
 
 ## Recorded baselines
 

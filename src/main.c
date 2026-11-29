@@ -451,13 +451,13 @@ int main(int argc, char **argv) {
     bool serving = !opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt_mode;
     if (serving && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
         tui = tui_open();
-        tui_status(tui, "Checking model", 0, 0);
+        tui_status(tui, "Checking model");
     }
 
     char *default_path = opt.model && *opt.model ? nullptr
                                                : default_model_path(tui ? tui_download : nullptr, tui);
     if (tui)
-        tui_status(tui, "Loading model and tokenizer", 0, 0);
+        tui_status(tui, "Loading model and tokenizer");
     Gguf model = gguf_open(default_path ? default_path : opt.model);
     free(default_path);
     if (opt.test) {

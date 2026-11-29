@@ -2,6 +2,7 @@
 #include "chat_decode.h"
 #include "sampling.h"
 
+#include <errno.h>
 #include <glib-unix.h>
 #include <ifaddrs.h>
 #include <libsoup/soup.h>
@@ -25,7 +26,7 @@ typedef struct {
     ApiReply *reply;
     ChatDecode decode;
     int prefilled, generated, limit, token;
-    double start, prefill_end, decode_start, last_write;
+    double start, decode_start, last_write;
     double prefill_seconds, decode_seconds;
     bool pending_chunk, submit_token;
 } Job;
@@ -205,14 +206,26 @@ static void job_active_close(Server *server) {
     server->active = nullptr;
     g_signal_handlers_disconnect_by_data(job->message, server);
     job_close(job);
+    if (server->tui) {
+        tui_requests(server->tui, server->served, server->queue.length, false);
+        tui_inference(server->tui, "Idle", 0, 0, engine_position(server->engine));
+    }
+}
+
+static void dashboard_configure(Server *s) {
+    tui_configure(s->tui, s->options.engine.context, s->options.engine.batch,
+                  s->options.engine.q8_kv, engine_global_kv_device_tokens(s->engine));
 }
 
 static void load_engine(Server *s) {
     if (s->tui)
-        tui_status(s->tui, "Loading model weights on GPU", 0, 0);
+        tui_status(s->tui, "Loading model weights on GPU");
     s->engine = engine_open(s->model, s->options.engine);
-    if (s->tui)
+    if (s->tui) {
         tui_gpu_ready(s->tui);
+        dashboard_configure(s);
+        tui_status(s->tui, "Ready");
+    }
 }
 
 static gboolean step(gpointer context);
@@ -253,8 +266,9 @@ static void job_start(Server *s, Job *job) {
     job->reply = api_reply_open(job->api, &job->request, ++s->next_id);
     job->decode.pending = g_string_new(nullptr);
     if (s->tui) {
-        tui_rates(s->tui, NAN, NAN, NAN, NAN);
-        tui_status(s->tui, "Prefill", 0, job->request.tokens.count);
+        tui_begin_request(s->tui);
+        tui_requests(s->tui, s->served, s->queue.length, true);
+        tui_inference(s->tui, "Prefill", 0, job->request.tokens.count, 0);
     }
     if (job->request.stream) {
         SoupMessageHeaders *headers = soup_server_message_get_response_headers(job->message);
@@ -273,6 +287,8 @@ static void job_start(Server *s, Job *job) {
 static void finish(Server *s, Job *job, bool length, const char *error) {
     if (!error && !chat_decode_finish(&job->decode, job->reply, length))
         error = "Inkling returned an invalid tool call";
+    if (error)
+        tui_diagnostic(s->tui, "Error", "Request %llu: %s", (unsigned long long)s->next_id, error);
     if (job->request.stream) {
         if (error)
             api_reply_error(job->reply, error);
@@ -302,16 +318,18 @@ static void prefill(Server *s, Job *job) {
     job->prefill_seconds += end - start;
     job->prefilled += count;
     if (s->tui) {
-        tui_rates(s->tui, job->prefilled / (end - job->start), NAN,
-                  job->prefilled / job->prefill_seconds, NAN);
-        tui_status(s->tui, "Prefill", job->prefilled, tokens.count);
+        tui_work(s->tui, TUI_PREFILL, count, end - start,
+                 job->prefilled / (end - job->start), job->prefilled / job->prefill_seconds);
+        tui_inference(s->tui, "Prefill", job->prefilled, tokens.count, engine_position(s->engine));
     }
     if (final) {
-        job->prefill_end = end;
         if (engine_decode_needs_migration(s->engine, job->limit)) {
             if (s->tui)
-                tui_status(s->tui, "Preparing generation", 0, 0);
+                tui_inference(s->tui, "Preparing generation (moving KV to VRAM)", 0, 0,
+                              engine_position(s->engine));
             s->reopen = engine_prepare_decode(s->engine, job->limit);
+            if (s->tui)
+                dashboard_configure(s);
         }
         job->decode_start = monotonic_seconds();
     }
@@ -333,11 +351,10 @@ static void decode(Server *s, Job *job) {
     ++job->generated;
     if (s->tui) {
         int steps = job->generated - 1;
-        tui_rates(s->tui, job->prefilled / (job->prefill_end - job->start),
-                  job->generated / (end - job->decode_start),
-                  job->prefilled / job->prefill_seconds,
-                  steps ? steps / job->decode_seconds : NAN);
-        tui_status(s->tui, "Decoding", job->generated, job->limit);
+        tui_work(s->tui, TUI_DECODE, job->submit_token, job->submit_token ? end - start : 0,
+                 job->generated / (end - job->decode_start),
+                 steps ? steps / job->decode_seconds : NAN);
+        tui_inference(s->tui, "Decode", job->generated, job->limit, engine_position(s->engine));
     }
     if (tokenizer_stop(s->tokenizer, job->token)) {
         finish(s, job, false, nullptr);
@@ -449,13 +466,14 @@ static void request(SoupServer *http, SoupServerMessage *msg, const char *path,
     api_request_clear(&input);
 }
 
-static bool listen_ip(SoupServer *http, GInetAddress *ip) {
+static bool listen_ip(Server *s, GInetAddress *ip) {
     GSocketAddress *socket = g_inet_socket_address_new(ip, INK_API_PORT);
     GError *error = nullptr;
-    bool ok = soup_server_listen(http, socket, 0, &error);
+    bool ok = soup_server_listen(s->http, socket, 0, &error);
     if (!ok) {
         char *address = g_inet_address_to_string(ip);
-        fprintf(stderr, "Cannot listen on %s port %d (%s)\n", address, INK_API_PORT, error->message);
+        tui_diagnostic(s->tui, "Warning", "Cannot listen on %s port %d (%s)",
+                       address, INK_API_PORT, error->message);
         g_free(address);
         g_error_free(error);
     }
@@ -466,7 +484,7 @@ static bool listen_ip(SoupServer *http, GInetAddress *ip) {
 static void listen_local(Server *s) {
     GInetAddress *ip4 = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
     GInetAddress *ip6 = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV6);
-    bool ipv4 = listen_ip(s->http, ip4), ipv6 = listen_ip(s->http, ip6);
+    bool ipv4 = listen_ip(s, ip4), ipv6 = listen_ip(s, ip6);
     g_object_unref(ip4);
     g_object_unref(ip6);
     if (!ipv4 && !ipv6)
@@ -475,8 +493,10 @@ static void listen_local(Server *s) {
 
 static void listen_tailscale(Server *s) {
     struct ifaddrs *interfaces;
-    if (getifaddrs(&interfaces))
+    if (getifaddrs(&interfaces)) {
+        tui_diagnostic(s->tui, "Warning", "Cannot find Tailscale addresses (%s)", g_strerror(errno));
         return;
+    }
     static const uint8_t tail6[] = {0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};
     for (const struct ifaddrs *i = interfaces; i; i = i->ifa_next) {
         if (!i->ifa_addr || !(i->ifa_flags & IFF_UP) || strcmp(i->ifa_name, "tailscale0"))
@@ -492,7 +512,7 @@ static void listen_tailscale(Server *s) {
                 ip = g_inet_address_new_from_bytes(addr, G_SOCKET_FAMILY_IPV6);
         }
         if (ip) {
-            listen_ip(s->http, ip);
+            listen_ip(s, ip);
             g_object_unref(ip);
         }
     }
@@ -502,8 +522,11 @@ static void listen_tailscale(Server *s) {
 static gboolean tick(gpointer context) {
     Server *s = context;
     Job *job = s->active;
-    if (job && (disconnected(job) ||
-                (job->pending_chunk && monotonic_seconds() - job->last_write > write_timeout))) {
+    bool timed_out = job && job->pending_chunk && monotonic_seconds() - job->last_write > write_timeout;
+    if (job && (disconnected(job) || timed_out)) {
+        if (timed_out)
+            tui_diagnostic(s->tui, "Warning", "Request %llu timed out writing a streamed reply",
+                           (unsigned long long)s->next_id);
         abort_connection(job);
         job_active_close(s);
         schedule(s);
@@ -518,9 +541,8 @@ static gboolean tick(gpointer context) {
         }
     }
     if (s->tui) {
-        tui_requests(s->tui, s->served, s->queue.length);
-        if (!s->active)
-            tui_status(s->tui, "Serving API requests", 0, 0);
+        tui_requests(s->tui, s->served, s->queue.length, s->active != nullptr);
+        tui_refresh(s->tui);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -535,6 +557,8 @@ void server_run(const Gguf *model, Tokenizer *tokenizer, Tui *tui, ServerOptions
                 .key = g_getenv("INK_API_KEY"), .http = soup_server_new(nullptr, nullptr),
                 .loop = g_main_loop_new(nullptr, false),
                 .next_id = (uint64_t)g_random_int() << 32};
+    if (tui)
+        tui_status(tui, "Opening listeners");
     listen_local(&s);
     if (!options.localhost_only)
         listen_tailscale(&s);
@@ -554,9 +578,7 @@ void server_run(const Gguf *model, Tokenizer *tokenizer, Tui *tui, ServerOptions
 
     load_engine(&s);
     s.logits = g_new(float, engine_vocab(s.engine));
-    if (tui)
-        tui_status(tui, "Serving API requests", 0, 0);
-    else
+    if (!tui)
         fprintf(stderr, "InkDNA API ready (%s)\n", INK_API_MODEL);
     guint sigint = g_unix_signal_add(SIGINT, stop_server, s.loop);
     guint sigterm = g_unix_signal_add(SIGTERM, stop_server, s.loop);
