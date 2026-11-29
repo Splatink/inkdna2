@@ -42,12 +42,14 @@ least 512. The default places global KV in VRAM as space permits and maps any
 remaining rows in system RAM. For the original FP32 serving configuration,
 run `./build/inkdna serve 64k`.
 
-In a terminal the ncurses dashboard shows server status, listening addresses,
-and active, queued, and completed request counts. The inference panel shows
-prefill or decode progress, the current KV position, the configured prefill
-batch limit, and the precision and placement of the global and sliding caches.
-Briefly enlarge a small terminal to see more panels and listener addresses.
-Press Ctrl+C to stop the server.
+In a terminal the ncurses dashboard shows server status, active, queued, and
+completed request counts, and a listener summary by interface and port, such as
+`Listening on loopback, port 3987`. The inference panel shows prefill or decode
+progress, the current KV position, the configured prefill batch limit, and the
+precision and placement of the global and sliding caches. Color terminals use
+red panel borders, cyan host and prefill charts, and red GPU and decode charts.
+Warnings appear in yellow and errors in red. Enlarge a small terminal to see
+more panels and interfaces. Press Ctrl+C to stop the server.
 
 The hardware and throughput charts sample about twice per second, with the
 newest sample on the right. Hardware charts use a 0–100% scale, with RAM
@@ -64,10 +66,11 @@ The first output token comes from prompt logits. The inference decode rate
 starts after the first single-token submission. KV migration before decode
 has its own status and falls outside the rates.
 
-The diagnostics panel prioritizes server warnings and errors. When stderr
-points at a terminal it also shows recent engine and runtime messages.
-Fatal errors print after terminal restoration. With redirected input or
-output the server runs headless and logs to stderr.
+The diagnostics panel prioritizes server warnings and errors. Listener
+warnings identify the interface, port, and IP family. When stderr points at a
+terminal the panel also shows recent engine and runtime messages. Fatal errors
+print after terminal restoration. With redirected input or output the server
+runs headless and logs listener URLs and diagnostics to stderr.
 
 The server listens on IPv4 and IPv6 loopback. At startup it also listens
 on the Tailscale IPv4 and IPv6 addresses assigned to `tailscale0`.

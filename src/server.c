@@ -288,7 +288,7 @@ static void finish(Server *s, Job *job, bool length, const char *error) {
     if (!error && !chat_decode_finish(&job->decode, job->reply, length))
         error = "Inkling returned an invalid tool call";
     if (error)
-        tui_diagnostic(s->tui, "Error", "Request %llu: %s", (unsigned long long)s->next_id, error);
+        tui_diagnostic(s->tui, TUI_ERROR, "Request %llu: %s", (unsigned long long)s->next_id, error);
     if (job->request.stream) {
         if (error)
             api_reply_error(job->reply, error);
@@ -466,17 +466,34 @@ static void request(SoupServer *http, SoupServerMessage *msg, const char *path,
     api_request_clear(&input);
 }
 
-static bool listen_ip(Server *s, GInetAddress *ip) {
+static const char *bind_failure(const GError *error) {
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_ADDRESS_IN_USE))
+        return "Address already in use";
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
+        return "Permission denied";
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
+        return "Address family unavailable";
+    return "Socket bind failed";
+}
+
+static bool listen_ip(Server *s, GInetAddress *ip, const char *interface) {
     GSocketAddress *socket = g_inet_socket_address_new(ip, INK_API_PORT);
     GError *error = nullptr;
     bool ok = soup_server_listen(s->http, socket, 0, &error);
     if (!ok) {
-        char *address = g_inet_address_to_string(ip);
-        tui_diagnostic(s->tui, "Warning", "Cannot listen on %s port %d (%s)",
-                       address, INK_API_PORT, error->message);
-        g_free(address);
+        if (s->tui) {
+            const char *family = g_inet_address_get_family(ip) == G_SOCKET_FAMILY_IPV4 ? "IPv4" : "IPv6";
+            tui_diagnostic(s->tui, TUI_WARNING, "Cannot listen on %s, port %d (%s): %s",
+                           interface, INK_API_PORT, family, bind_failure(error));
+        } else {
+            char *address = g_inet_address_to_string(ip);
+            tui_diagnostic(nullptr, TUI_WARNING, "Cannot listen on %s port %d (%s)",
+                           address, INK_API_PORT, error->message);
+            g_free(address);
+        }
         g_error_free(error);
-    }
+    } else if (s->tui)
+        tui_listener(s->tui, interface, INK_API_PORT);
     g_object_unref(socket);
     return ok;
 }
@@ -484,7 +501,7 @@ static bool listen_ip(Server *s, GInetAddress *ip) {
 static void listen_local(Server *s) {
     GInetAddress *ip4 = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
     GInetAddress *ip6 = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV6);
-    bool ipv4 = listen_ip(s, ip4), ipv6 = listen_ip(s, ip6);
+    bool ipv4 = listen_ip(s, ip4, "loopback"), ipv6 = listen_ip(s, ip6, "loopback");
     g_object_unref(ip4);
     g_object_unref(ip6);
     if (!ipv4 && !ipv6)
@@ -494,7 +511,7 @@ static void listen_local(Server *s) {
 static void listen_tailscale(Server *s) {
     struct ifaddrs *interfaces;
     if (getifaddrs(&interfaces)) {
-        tui_diagnostic(s->tui, "Warning", "Cannot find Tailscale addresses (%s)", g_strerror(errno));
+        tui_diagnostic(s->tui, TUI_WARNING, "Cannot find Tailscale addresses (%s)", g_strerror(errno));
         return;
     }
     static const uint8_t tail6[] = {0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};
@@ -512,7 +529,7 @@ static void listen_tailscale(Server *s) {
                 ip = g_inet_address_new_from_bytes(addr, G_SOCKET_FAMILY_IPV6);
         }
         if (ip) {
-            listen_ip(s, ip);
+            listen_ip(s, ip, i->ifa_name);
             g_object_unref(ip);
         }
     }
@@ -525,7 +542,7 @@ static gboolean tick(gpointer context) {
     bool timed_out = job && job->pending_chunk && monotonic_seconds() - job->last_write > write_timeout;
     if (job && (disconnected(job) || timed_out)) {
         if (timed_out)
-            tui_diagnostic(s->tui, "Warning", "Request %llu timed out writing a streamed reply",
+            tui_diagnostic(s->tui, TUI_WARNING, "Request %llu timed out writing a streamed reply",
                            (unsigned long long)s->next_id);
         abort_connection(job);
         job_active_close(s);
@@ -563,16 +580,15 @@ void server_run(const Gguf *model, Tokenizer *tokenizer, Tui *tui, ServerOptions
     if (!options.localhost_only)
         listen_tailscale(&s);
 
-    GSList *uris = soup_server_get_uris(s.http);
-    for (GSList *it = uris; it; it = it->next) {
-        char *address = g_uri_to_string(it->data);
-        if (tui)
-            tui_listener(tui, address);
-        else
+    if (!tui) {
+        GSList *uris = soup_server_get_uris(s.http);
+        for (GSList *it = uris; it; it = it->next) {
+            char *address = g_uri_to_string(it->data);
             fprintf(stderr, "Listening on %s\n", address);
-        g_free(address);
+            g_free(address);
+        }
+        g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
     }
-    g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
     soup_server_add_early_handler(s.http, nullptr, early, &s, nullptr);
     soup_server_add_handler(s.http, nullptr, request, &s, nullptr);
 

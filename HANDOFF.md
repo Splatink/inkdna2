@@ -68,11 +68,12 @@ python3 -c 'import socket; s = socket.socket(socket.AF_INET6); s.setsockopt(sock
 ```
 
 The test used IPv4 while the IPv6 warning stayed in the diagnostics panel.
-Running with stdin redirected from `/dev/null` writes the same warning to
-stderr. With both loopback ports occupied, both bind errors were readable
-after terminal restoration and in headless stderr. A missing GGUF and a
-HIP device failure also printed their fatal messages after terminal
-restoration.
+The overview groups listeners by interface and port, and panel warnings
+identify the affected IP family. Running with stdin redirected from
+`/dev/null` logs the bind warning and its address to stderr. With both
+loopback binds occupied, both errors were readable after terminal
+restoration and in headless stderr. A missing GGUF and a HIP device
+failure also printed their fatal messages after terminal restoration.
 
 ## Recorded baselines
 

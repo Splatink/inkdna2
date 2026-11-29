@@ -16,6 +16,7 @@
 
 enum { history_size = 48, diagnostic_count = 16, diagnostic_length = 512 };
 enum { CPU, RAM, GPU, VRAM, PREFILL, DECODE, metric_count };
+enum { RADEON = 1, HOST, READY, WARNING, color_count };
 
 typedef struct {
     int y, x, height, width;
@@ -28,8 +29,13 @@ typedef struct {
 
 typedef struct {
     char text[diagnostic_length];
-    bool important;
+    TuiSeverity severity;
 } Diagnostic;
+
+typedef struct {
+    char *interface;
+    int port;
+} Listener;
 
 struct Tui {
     SCREEN *screen;
@@ -41,7 +47,7 @@ struct Tui {
     char status[128], phase[128];
     int context, position, batch, device_tokens;
     bool q8, running;
-    char **listeners;
+    Listener *listeners;
     size_t listener_count;
     uint64_t served;
     unsigned queued;
@@ -56,13 +62,27 @@ struct Tui {
 
 static Tui *active;
 static volatile sig_atomic_t interrupted;
+static attr_t palette[color_count];
 
 static void interrupt(int signal_number) {
     (void)signal_number;
     interrupted = 1;
 }
 
+static void init_palette(void) {
+    if (!has_colors() || start_color() == ERR)
+        return;
+    short background = use_default_colors() == OK ? -1 : COLOR_BLACK;
+    const short colors[color_count] = {
+        [RADEON] = COLOR_RED, [HOST] = COLOR_CYAN, [READY] = COLOR_GREEN, [WARNING] = COLOR_YELLOW,
+    };
+    for (short pair = RADEON; pair < color_count; ++pair)
+        if (init_pair(pair, colors[pair], background) == OK)
+            palette[pair] = COLOR_PAIR(pair);
+}
+
 static void panel_border(Panel p, const char *title) {
+    attron(palette[RADEON]);
     mvhline(p.y, p.x + 1, ACS_HLINE, p.width - 2);
     mvhline(p.y + p.height - 1, p.x + 1, ACS_HLINE, p.width - 2);
     mvvline(p.y + 1, p.x, ACS_VLINE, p.height - 2);
@@ -71,6 +91,7 @@ static void panel_border(Panel p, const char *title) {
     mvaddch(p.y, p.x + p.width - 1, ACS_URCORNER);
     mvaddch(p.y + p.height - 1, p.x, ACS_LLCORNER);
     mvaddch(p.y + p.height - 1, p.x + p.width - 1, ACS_LRCORNER);
+    attroff(palette[RADEON]);
     attron(A_BOLD);
     mvaddnstr(p.y, p.x + 2, title, p.width - 4);
     attroff(A_BOLD);
@@ -87,7 +108,7 @@ static __attribute__((format(printf, 3, 4))) void panel_line(Panel p, int row, c
     mvaddnstr(p.y + row, p.x + 2, line, p.width - 4);
 }
 
-static void log_message(Tui *tui, const char *message, bool important) {
+static void log_message(Tui *tui, const char *message, TuiSeverity severity) {
     if (!*message)
         return;
     Diagnostic *log = &tui->diagnostics[tui->next_log];
@@ -97,7 +118,7 @@ static void log_message(Tui *tui, const char *message, bool important) {
         log->text[i] = c < 32 || c == 127 ? ' ' : c;
     }
     log->text[length] = '\0';
-    log->important = important;
+    log->severity = severity;
     tui->next_log = (tui->next_log + 1) % diagnostic_count;
     if (tui->logs < diagnostic_count)
         ++tui->logs;
@@ -114,7 +135,7 @@ static void drain_stderr(Tui *tui) {
         for (ssize_t j = 0; j < bytes; ++j) {
             if (buf[j] == '\n') {
                 tui->stderr_line[tui->stderr_length] = '\0';
-                log_message(tui, tui->stderr_line, false);
+                log_message(tui, tui->stderr_line, TUI_NOTICE);
                 tui->stderr_length = 0;
             } else if (tui->stderr_length < sizeof tui->stderr_line - 1) {
                 tui->stderr_line[tui->stderr_length++] = buf[j];
@@ -123,16 +144,17 @@ static void drain_stderr(Tui *tui) {
     }
 }
 
-void tui_diagnostic(Tui *tui, const char *level, const char *format, ...) {
+void tui_diagnostic(Tui *tui, TuiSeverity severity, const char *format, ...) {
+    const char *levels[] = {[TUI_NOTICE] = "Notice", [TUI_WARNING] = "Warning", [TUI_ERROR] = "Error"};
     char message[diagnostic_length];
-    snprintf(message, sizeof message, "%s: ", level);
+    snprintf(message, sizeof message, "%s: ", levels[severity]);
     size_t prefix = strlen(message);
     va_list args;
     va_start(args, format);
     vsnprintf(message + prefix, sizeof message - prefix, format, args);
     va_end(args);
     if (tui)
-        log_message(tui, message, true);
+        log_message(tui, message, severity);
     if (!tui || tui->stderr_fd < 0)
         fprintf(stderr, "%s\n", message);
 }
@@ -145,11 +167,17 @@ static void draw_diagnostics(Tui *tui, Panel p) {
     }
 
     int row = 1;
-    for (int priority = 1; priority >= 0 && row < p.height - 1; --priority) {
+    for (int severity = TUI_ERROR; severity >= TUI_NOTICE && row < p.height - 1; --severity) {
+        attr_t style = 0;
+        if (severity == TUI_ERROR)
+            style = A_BOLD | palette[RADEON];
+        else if (severity == TUI_WARNING)
+            style = A_BOLD | palette[WARNING];
+        attron(style);
         for (unsigned i = 0; i < tui->logs && row < p.height - 1; ++i) {
             unsigned age = (tui->next_log + diagnostic_count - 1 - i) % diagnostic_count;
             const Diagnostic *log = &tui->diagnostics[age];
-            if (log->important != (bool)priority)
+            if (log->severity != (TuiSeverity)severity)
                 continue;
             const char *line = log->text;
             while (*line && row < p.height - 1) {
@@ -172,6 +200,7 @@ static void draw_diagnostics(Tui *tui, Panel p) {
                     ++line;
             }
         }
+        attroff(style);
     }
 }
 
@@ -220,7 +249,10 @@ static void graph(const Tui *tui, Panel p, int row, int offset, int metric) {
         cells[i] = isfinite(value) ? bars[(int)ceil(fmin(fmax(value, 0) / scale, 1) * 8)] : L' ';
     }
     cells[width] = L'\0';
+    attr_t style = palette[metric == CPU || metric == RAM || metric == PREFILL ? HOST : RADEON];
+    attron(style);
     mvaddnwstr(p.y + row, p.x + 2 + offset, cells, width);
+    attroff(style);
 }
 
 static void draw_hardware(Tui *tui, Panel p) {
@@ -251,7 +283,9 @@ static void format_rate(char *value, size_t size, double rate) {
 
 static void draw_rates(Tui *tui, Panel p) {
     panel_border(p, " Throughput (tokens/s) ");
+    attron(A_BOLD);
     panel_line(p, 1, "          Recent  Req avg  Infer avg%s", p.width >= 47 ? " History" : "");
+    attroff(A_BOLD);
     for (int phase = TUI_PREFILL; phase <= TUI_DECODE; ++phase) {
         Timing t = tui->timing[phase];
         char recent[24], request[24], inference[24];
@@ -266,22 +300,29 @@ static void draw_rates(Tui *tui, Panel p) {
 
 static void draw_overview(Tui *tui, Panel p) {
     panel_border(p, " InkDNA ");
+    attr_t status = A_BOLD | palette[!strcmp(tui->status, "Ready") ? READY : HOST];
+    attron(status);
     panel_line(p, 1, "Server  %s", tui->status);
+    attroff(status);
     panel_line(p, 2, "Model   Inkling 2 Mini");
     const char *counts = p.width >= 38 ? "Active %d  Queued %u  Completed %llu" : "Active %d  Q %u  Done %llu";
     panel_line(p, 3, counts, tui->running, tui->queued, (unsigned long long)tui->served);
     size_t visible = (size_t)(p.height > 5 ? p.height - 5 : 0);
     for (size_t i = 0; i < tui->listener_count && i < visible; ++i) {
         if (i && i == visible - 1 && visible < tui->listener_count)
-            panel_line(p, (int)i + 4, "+%zu listening addresses", tui->listener_count - i);
+            panel_line(p, (int)i + 4, "+%zu listening interfaces", tui->listener_count - i);
         else
-            panel_line(p, (int)i + 4, "%s", tui->listeners[i]);
+            panel_line(p, (int)i + 4, "Listening on %s, port %d",
+                       tui->listeners[i].interface, tui->listeners[i].port);
     }
 }
 
 static void draw_inference(Tui *tui, Panel p) {
     panel_border(p, " Inference ");
+    attr_t phase_style = tui->running ? A_BOLD | palette[!strncmp(tui->phase, "Decode", 6) ? RADEON : HOST] : 0;
+    attron(phase_style);
     panel_line(p, 1, "%s", tui->phase[0] ? tui->phase : "Idle");
+    attroff(phase_style);
     if (!tui->context) {
         panel_line(p, 2, "Waiting for engine");
         return;
@@ -383,7 +424,7 @@ static void close_terminal(bool failed) {
         close(tui->stderr_read);
         if (failed) {
             tui->stderr_line[tui->stderr_length] = '\0';
-            log_message(tui, tui->stderr_line, false);
+            log_message(tui, tui->stderr_line, TUI_NOTICE);
             for (unsigned i = 0; i < tui->logs; ++i) {
                 unsigned index = (tui->next_log + diagnostic_count - tui->logs + i) % diagnostic_count;
                 fprintf(stderr, "%s\n", tui->diagnostics[index].text);
@@ -391,7 +432,7 @@ static void close_terminal(bool failed) {
         }
     }
     for (size_t i = 0; i < tui->listener_count; ++i)
-        free(tui->listeners[i]);
+        free(tui->listeners[i].interface);
     free(tui->listeners);
     free(tui);
 }
@@ -444,6 +485,7 @@ Tui *tui_open(void) {
     wtimeout(stdscr, 0);
     curs_set(0);
     leaveok(stdscr, true);
+    init_palette();
     struct sigaction action = {.sa_handler = interrupt};
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, &tui->old_interrupt))
@@ -514,15 +556,19 @@ void tui_gpu_ready(Tui *tui) {
     tui->last_sample = 0;
 }
 
-void tui_listener(Tui *tui, const char *address) {
+void tui_listener(Tui *tui, const char *interface, int port) {
+    for (size_t i = 0; i < tui->listener_count; ++i)
+        if (tui->listeners[i].port == port && !strcmp(tui->listeners[i].interface, interface))
+            return;
     size_t count = tui->listener_count + 1;
-    char **listeners = realloc(tui->listeners, count * sizeof *listeners);
+    Listener *listeners = realloc(tui->listeners, count * sizeof *listeners);
     if (!listeners)
         fail("Cannot allocate listener display");
     tui->listeners = listeners;
-    listeners[tui->listener_count] = strdup(address);
-    if (!listeners[tui->listener_count])
-        fail("Cannot copy listener address");
+    char *name = strdup(interface);
+    if (!name)
+        fail("Cannot copy listener interface");
+    listeners[tui->listener_count] = (Listener){name, port};
     tui->listener_count = count;
 }
 
