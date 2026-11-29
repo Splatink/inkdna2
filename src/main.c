@@ -327,15 +327,18 @@ static unsigned random_u32(unsigned *rng) {
 
 static int sample(float *logits, int vocab, float temp, unsigned *rng) {
     int best = 0;
+    float peak = logits[0];
     for (int i = 0; i < vocab; ++i) {
-        if (!isfinite(logits[i]))
+        float value = logits[i];
+        if (!isfinite(value))
             fail("Nonfinite logit for token %d", i);
-        if (logits[i] > logits[best])
+        if (value > peak) {
             best = i;
+            peak = value;
+        }
     }
     if (temp == 0)
         return best;
-    const float peak = logits[best];
     double sum = 0;
     for (int i = 0; i < vocab; ++i)
         sum += logits[i] = expf((logits[i] - peak) / temp);
