@@ -147,6 +147,7 @@ static void early(SoupServer *http, SoupServerMessage *msg, const char *path,
     Route endpoint = route(path);
     Api api = protocol(endpoint, msg);
     SoupMessageHeaders *headers = soup_server_message_get_request_headers(msg);
+    soup_message_body_set_accumulate(soup_server_message_get_request_body(msg), false);
     bool post = endpoint == CHAT || endpoint == MESSAGES || endpoint == COUNT || endpoint == RESPONSES;
     const char *method = soup_server_message_get_method(msg);
     bool method_ok = post ? !strcmp(method, "POST") : !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -165,7 +166,8 @@ static void early(SoupServer *http, SoupServerMessage *msg, const char *path,
         soup_message_headers_replace(soup_server_message_get_response_headers(msg), "Connection", "close");
         return;
     }
-    soup_message_body_set_accumulate(soup_server_message_get_request_body(msg), false);
+    if (!post)
+        return;
     GByteArray *buffer = g_byte_array_new();
     g_object_set_data_full(G_OBJECT(msg), "ink-request-body", buffer, (GDestroyNotify)g_byte_array_unref);
     g_signal_connect(msg, "got-chunk", G_CALLBACK(body_chunk), buffer);
