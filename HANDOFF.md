@@ -7,9 +7,11 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The ncurses dashboard milestone is complete. Resume the
-[deferred prefill optimization](#deferred-prefill-optimization) from
-the current 64K baseline in the [session checkpoint](#session-checkpoint).
+The next milestone is a [performance experiment round](#next-milestone-performance-experiments).
+Use the current serving build and the tuned 64K results in the
+[session checkpoint](#session-checkpoint) as controls. Promote verified
+winners to `inkdna serve` by default and retire the superseded paths in
+the same change. See [AGENTS.md](AGENTS.md) for the promotion rule.
 
 ```sh
 ./build.sh
@@ -36,8 +38,8 @@ Default `serve` uses a 1,024-token batch, global Q8_0 and sliding FP32 KV,
 packed-half global prefill and 384-key tiled decode. Builds with rocBLAS
 use the transposed, compact expert path for eligible batches. The server
 keeps the loaded model across requests and uses the KV placement chosen at
-startup. `serve 64k` selects the prior FP32 configuration. The 64K CLI
-throughput records use their documented benchmark settings.
+startup. The 64K CLI record uses a batch of 1,984 and migrates global KV to
+VRAM before decode. Its timings describe that benchmark configuration.
 
 OpenAI Chat Completions and Responses, and Anthropic Messages, support
 streamed replies and client-side function tools. The
@@ -46,6 +48,47 @@ streamed replies and client-side function tools. The
 test covers stream framing, tool round trips, and fresh context between
 requests. A live OpenCode run verified streamed reasoning and text.
 [API configuration and smoke tests](README.md#use-the-api)
+
+## Next milestone: performance experiments
+
+The benchmark record leaves these comparisons open on the current DASLab
+IQ3_S build. Use the [current 64K recipe](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation)
+and keep matched controls for each change.
+
+1. Measure current `inkdna serve` at its default 1,024-token batch and
+   compare larger batch limits such as 1,536, 1,984, and 2,048. Test fresh
+   and repeated requests with the same token counts. Record prefill,
+   time to first token, decode, and VRAM and host placement. Measure the
+   server's startup KV placement against a candidate that migrates for
+   long decode. Include migration and any engine reload in the API
+   timings.
+2. Profile the tuned late-context window with
+   `INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1`. The earlier control
+   spent 2.695 s in packed-half global attention, 86 ms in KV staging,
+   49 ms in partial merging, and 2.473 s in expert work at positions
+   63,488–65,408. The 500 t/s target gives that window 3.840 s.
+   Test packed-half prefill key splits around the current 1,024-key span
+   while keeping the 384-key decode split fixed. Give each build its
+   own split and merge dimensions in the pitched-cache probe and live
+   64K replay. Compare merged FP32 outputs and check logits and greedy IDs
+   when a new split changes the reduction order.
+   [Stage profile and replay recipe](docs/benchmarks.md#live-late-context-attention-replay-and-profiling)
+3. Sweep the compact rocBLAS expert group width and GEMM tile height
+   around the current limits of four experts and 1,024 routed rows.
+   Keep the transposed unpack and FP32 math. Record unpack and GEMM
+   time, padded rows, and placement to catch gains that depend on extra
+   VRAM. The packed-half expert prototype already lost to the FP32
+   control on the short workload recorded below.
+
+Run separate profiled and unprofiled trials. Screen with 2K and 16K prompts
+and confirm with repeated 65,408-token prompts and 128 decode steps from
+empty context. Keep fixed-ID and greedy runs separate. Record cache
+precision, batch size, residency, phase averages and window rates, plus
+the commands and revisions in [benchmarks.md](docs/benchmarks.md).
+Verify inference against the same-file reference and run
+`python3 tests/test-api.py` against the actual serving candidate. Make the
+verified winner the default and remove older paths and options it
+supersedes. Review the legacy `serve 64k` FP32 preset in that cleanup.
 
 ## ncurses dashboard verification
 
@@ -106,19 +149,15 @@ different weight files, token IDs, KV precision, CPU, GPU and decode
 method leave the engine-only speedup unmeasured.
 [RedStrata benchmark and protocol](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-27-tideglass-unbound-v3.md)
 
-## Deferred RedStrata performance work
+## RedStrata reference work
 
-When performance tuning resumes, use DASLab IQ3_S to evaluate
-independent implementations of the techniques behind RedStrata's
-throughput.
+Use DASLab IQ3_S to evaluate independent implementations of the
+techniques behind RedStrata's throughput.
 
-1. Pin RedStrata's revision and trace the ordinary single-token HIP path
-   used in its published Tideglass Unbound v3 runs. Start with dense Q8_0
-   global KV, exact compact sliding-window KV, and fused relative
-   attention. Follow cache writes and reads, tile reuse, and workspace
-   allocations. Contrast these with InkDNA2's split FP32 BLAS path and
-   original InkDNA's Q8_0 baseline.
-   The pinned source trace is in [RedStrata attention](docs/redstrata-attention.md).
+1. Use the pinned source trace of the Tideglass Unbound v3 single-token
+   HIP path as the reference for dense Q8_0 global KV, exact compact
+   sliding-window KV, and fused relative attention.
+   [RedStrata attention trace](docs/redstrata-attention.md)
    [RedStrata KV deployment notes](https://github.com/0FL01/RedStrata/blob/main/docs/goals/2026-11-25-adaptive-global-kv/production.md)
 2. Trace expert projections, routing, staging and admission, and CPU/GPU
    overlap. Inspect the documented speed options and isolate their
@@ -135,10 +174,10 @@ throughput.
    Use separate profiled runs for attribution and commit each verified
    milestone.
 
-InkDNA2 now has opt-in global Q8_0 KV with staged host prefill and
-adaptive decode migration. DASLab reaches all 65,536 positions with
-this cache. The 65,408-token prompt averaged 239.01 t/s and 128 decode
-steps averaged 21.56 t/s. Global attention accounted for 8.887 s in
+The first DASLab global Q8_0 run with staged host prefill and adaptive
+decode migration reached all 65,536 positions. The 65,408-token prompt
+averaged 239.01 t/s and 128 decode steps averaged 21.56 t/s.
+Global attention accounted for 8.887 s in
 the penultimate prefill window and 10.181 ms per decode step. The
 opt-in `INK_Q8_EXPAND_ONCE=1` reuses expanded KV head groups across
 query slices. `INK_Q8_DECODE_TILE=1` increased 16K decode from
@@ -175,11 +214,10 @@ INK_ROCBLAS=1 ./build.sh
 
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-When performance tuning resumes, use fresh KV, the same prompt IDs and
-forced continuation as the published RedStrata runs where available,
-a matched batch size and KV precision, and aligned timing boundaries.
-Run repeated unprofiled
-trials at 2K, 16K and 64K. At 64K, aim to reach or exceed RedStrata's
+For RedStrata comparisons, use fresh KV, the same prompt IDs and forced
+continuation where available, a matched batch size and KV precision,
+and aligned timing boundaries. Run repeated unprofiled trials at 2K,
+16K and 64K. At 64K, aim to reach or exceed RedStrata's
 published **856.6 t/s mean prefill and 36.48 t/s decode** with ordinary
 autoregressive execution. Also enforce the project targets of 500 t/s
 prefill and 25 t/s decode in the measured windows as context fills.
@@ -212,18 +250,6 @@ merged FP32 values between the tuned kernel and the eight-query
 kernel at `bd2d8b7`. A pitched-cache synthetic probe against the
 previous sixteen-query build measured a median of 19.612 ms versus
 23.042 ms at 65,408 prior positions and 128 queries.
-
-### Deferred prefill optimization
-
-The control profile at positions 63,488–65,408 measured 2.695 s
-in the packed-half attention kernel, 86 ms in KV staging, 49 ms
-in partial merging, and 2.473 s in expert work. The 500 t/s
-target gives the entire window 3.840 s. When tuning resumes, use
-`INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1` on the tuned
-configuration to measure the remaining attention and expert
-costs. Keep separate unprofiled fixed-ID and greedy benchmarks,
-and use the live replay to check packed-half kernel changes.
-[Stage profile and replay recipe](docs/benchmarks.md#live-late-context-attention-replay-and-profiling)
 
 ### Earlier measured configurations
 
