@@ -28,11 +28,13 @@ static void *upload(const void *src, size_t size) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s BASELINE_CODE_OBJECT CANDIDATE_CODE_OBJECT\n", argv[0]);
+    bool same_tile = argc == 4 && !strcmp(argv[3], "--same-tile");
+    if (argc != 3 && !same_tile) {
+        fprintf(stderr, "Usage: %s BASELINE_CODE_OBJECT CANDIDATE_CODE_OBJECT [--same-tile]\n",
+                argv[0]);
         return 1;
     }
-    const int tile[] = {query_tile, q8_query_tile};
+    const int tile[] = {same_tile ? q8_query_tile : query_tile, q8_query_tile};
     enum {
         positions = 65536,
         queries = 128,

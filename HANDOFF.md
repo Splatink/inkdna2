@@ -154,40 +154,35 @@ other GPU workloads running.
 
 ## Session checkpoint
 
-With `INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1` and the
-sixteen-query packed-half configuration below, `88a2926` reached
-65,536 positions on DASLab IQ3_S from empty context with 65,408
-prompt tokens, batch 1,984, 128 forced decode IDs, global Q8_0 and
-sliding FP32 KV. Prefill averaged 367.32 t/s with a minimum window
-of 289.29 t/s. Forced decode averaged 25.31 t/s with a minimum of
-25.22 t/s. Prefill still falls short of the 500 t/s window target.
-On the first 3,968 prompt tokens, two trials averaged 487.57 and
-488.09 t/s. The matched control trials measured 409.20 and
-408.24 t/s. Among the timed expert stages, GEMM remains the
-largest, at 1.797 s in the first 1,984-token window.
-[Expert prefill benchmark](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
+The current DASLab IQ3_S configuration uses
+`INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1`, the sixteen-query
+packed-half kernel, and 384-key decode splits. The 64K recipe
+starts from empty context with 65,408 prompt tokens, batch 1,984,
+128 decode steps, global Q8_0 and sliding FP32 KV.
+The tuned run reached 65,536 positions with fixed IDs at 382.01 t/s
+mean prefill and 25.35 t/s mean decode. With greedy decode,
+the means were 382.09 and 25.23 t/s. The slowest greedy prefill
+and decode windows were 308.14 and 25.12 t/s. Both tuned runs
+met the sustained decode target. The prefill target remains open.
+[Current 64K recipe](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation)
 
-### Resume late-context attention
+The live replay at positions 64,512–64,640 matched all 393,216
+merged FP32 values between the tuned kernel and the eight-query
+kernel at `bd2d8b7`. A pitched-cache synthetic probe against the
+previous sixteen-query build measured a median of 19.612 ms versus
+23.042 ms at 65,408 prior positions and 128 queries.
 
-1. Capture identical Q, packed K/V, relative queries and weights,
-   sink scores, and positions from a real DASLab prefill slice
-   near 64K. Preserve the device/tail pitches and cache boundary.
-   Replay the slice through the eight-query kernel at `bd2d8b7`
-   and the sixteen-query kernel introduced in `76f9aff`. Compare
-   the merged FP32 attention output before gating and routing.
-   Synthetic inputs and short prompts matched bit for bit. Full
-   model logits varied between repeated 64K runs, so exact parity
-   on real late-context inputs remains open.
-2. On the expert-optimized configuration, time staging, attention
-   and partial merging separately in the final prefill windows.
-   The combined run processed the final 1,920 tokens in 6.637 s
-   against a 3.840 s budget at 500 t/s. The earlier sixteen-query
-   profile spent 2.845 s in global attention for that window.
-   Use a separate unprofiled run to measure the selected change.
-3. Repeat the fixed-ID 64K benchmark for comparability, then check
-   128 ordinary greedy decode steps on the same configuration.
-   The latest run passed the decode target with forced IDs.
-   [Current 64K recipe](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
+### Resume prefill optimization
+
+The control profile at positions 63,488–65,408 measured 2.695 s
+in the packed-half attention kernel, 86 ms in KV staging, 49 ms
+in partial merging, and 2.473 s in expert work. The 500 t/s
+target gives the entire window 3.840 s. Use
+`INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1` on the tuned
+configuration to measure the remaining attention and expert
+costs. Keep separate unprofiled fixed-ID and greedy benchmarks,
+and use the live replay to check packed-half kernel changes.
+[Stage profile and replay recipe](docs/benchmarks.md#live-late-context-attention-replay-and-profiling)
 
 ### Earlier measured configurations
 

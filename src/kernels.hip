@@ -1029,10 +1029,11 @@ __device__ __forceinline__ const uint8_t *q8_global_row(const uint8_t *prefix, c
     return tail + (size_t)(key - resident) * q8_head_bytes;
 }
 
-extern "C" __global__ void attention_prefill_q8_half(float *partial, Cache cache, const float *q,
-                                                     const float *relative_query, const float *table,
-                                                     const float *sinks, const int *position,
-                                                     int offset, int batch, int split_span) {
+// The wave limit controls register allocation for the 512-thread gfx1030 tile.
+extern "C" __global__
+__launch_bounds__(q8_query_tile * wave, 14) void attention_prefill_q8_half(
+    float *partial, Cache cache, const float *q, const float *relative_query, const float *table,
+    const float *sinks, const int *position, int offset, int batch, int split_span) {
     enum {
         key_tile = wave,
         group_size = heads / kv_heads,
@@ -1054,7 +1055,7 @@ extern "C" __global__ void attention_prefill_q8_half(float *partial, Cache cache
     // Sixteen waves share each expanded K/V tile. Each wave uses its
     // fragments for three queries sharing the KV head.
     __shared__ uint32_t keys[pairs][key_tile + 1];
-    __shared__ uint32_t values[key_tile / 2][head_dim];
+    __shared__ uint4 values[key_tile / 2][wave];
     __shared__ uint32_t query[queries][pairs];
     __shared__ uint32_t probability[queries][key_tile / 2];
 
@@ -1088,13 +1089,20 @@ extern "C" __global__ void attention_prefill_q8_half(float *partial, Cache cache
             keys[pair][i / pairs] =
                 pack_pair(scale * (int8_t)(codes & 255), scale * (int8_t)(codes >> 8));
         }
-        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += q8_query_tile * wave) {
-            int pair = i / head_dim, feature = i % head_dim;
+        // Each lane loads its four value features for a key pair. The
+        // vector layout keeps those features together for the value dot.
+        for (int i = threadIdx.x; i < key_tile / 2 * wave; i += q8_query_tile * wave) {
+            int pair = i / wave, feature = i % wave;
             int key = base + 2 * pair;
             const void *a = q8_global_row(prefix, tail, cache.resident, min(key, upper - 1));
             const void *b = q8_global_row(prefix, tail, cache.resident, min(key + 1, upper - 1));
-            values[pair][feature] = pack_pair(cache_value(a, head_dim + feature, true),
-                                              cache_value(b, head_dim + feature, true));
+            uint32_t packed[head_dim / wave];
+            #pragma unroll
+            for (int d = 0; d < head_dim / wave; ++d) {
+                int col = head_dim + d * wave + feature;
+                packed[d] = pack_pair(cache_value(a, col, true), cache_value(b, col, true));
+            }
+            values[pair][feature] = (uint4){packed[0], packed[1], packed[2], packed[3]};
         }
         __syncthreads();
         float scores[group_size] = {};
@@ -1145,12 +1153,13 @@ extern "C" __global__ void attention_prefill_q8_half(float *partial, Cache cache
             #pragma unroll
             for (int j = 0; j < group_size; ++j)
                 pair_probability[j] = probability[wave_id + j * q8_query_tile][key];
+            uint4 packed = values[key][lane];
+            const uint32_t features[] = {packed.x, packed.y, packed.z, packed.w};
             #pragma unroll
             for (int d = 0; d < head_dim / wave; ++d) {
-                uint32_t value = values[key][lane + d * wave];
                 #pragma unroll
                 for (int j = 0; j < group_size; ++j)
-                    numerator[j][d] = dot_pair(pair_probability[j], value, numerator[j][d]);
+                    numerator[j][d] = dot_pair(pair_probability[j], features[d], numerator[j][d]);
             }
         }
         __syncthreads();

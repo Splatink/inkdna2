@@ -1,0 +1,47 @@
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.109 s 482.80 tokens/s
+prefill-window [1984,3968) 1984 tokens 4.031 s 492.22 tokens/s
+prefill-window [3968,5952) 1984 tokens 4.079 s 486.40 tokens/s
+prefill-window [5952,7936) 1984 tokens 4.229 s 469.09 tokens/s
+prefill-window [7936,9920) 1984 tokens 4.315 s 459.81 tokens/s
+prefill-window [9920,11904) 1984 tokens 4.433 s 447.54 tokens/s
+prefill-window [11904,13888) 1984 tokens 4.490 s 441.89 tokens/s
+prefill-window [13888,15872) 1984 tokens 4.616 s 429.83 tokens/s
+prefill-window [15872,17856) 1984 tokens 4.684 s 423.59 tokens/s
+prefill-window [17856,19840) 1984 tokens 4.800 s 413.38 tokens/s
+prefill-window [19840,21824) 1984 tokens 4.844 s 409.54 tokens/s
+prefill-window [21824,23808) 1984 tokens 4.976 s 398.70 tokens/s
+prefill-window [23808,25792) 1984 tokens 5.046 s 393.21 tokens/s
+prefill-window [25792,27776) 1984 tokens 5.153 s 385.04 tokens/s
+prefill-window [27776,29760) 1984 tokens 5.209 s 380.90 tokens/s
+prefill-window [29760,31744) 1984 tokens 5.335 s 371.86 tokens/s
+prefill-window [31744,33728) 1984 tokens 5.412 s 366.61 tokens/s
+prefill-window [33728,35712) 1984 tokens 5.503 s 360.56 tokens/s
+prefill-window [35712,37696) 1984 tokens 5.581 s 355.51 tokens/s
+prefill-window [37696,39680) 1984 tokens 5.673 s 349.71 tokens/s
+prefill-window [39680,41664) 1984 tokens 5.785 s 342.96 tokens/s
+prefill-window [41664,43648) 1984 tokens 5.845 s 339.45 tokens/s
+prefill-window [43648,45632) 1984 tokens 5.950 s 333.42 tokens/s
+prefill-window [45632,47616) 1984 tokens 6.031 s 328.99 tokens/s
+prefill-window [47616,49600) 1984 tokens 6.142 s 323.02 tokens/s
+prefill-window [49600,51584) 1984 tokens 6.205 s 319.72 tokens/s
+prefill-window [51584,53568) 1984 tokens 6.311 s 314.37 tokens/s
+prefill-window [53568,55552) 1984 tokens 6.397 s 310.16 tokens/s
+prefill-window [55552,57536) 1984 tokens 6.496 s 305.43 tokens/s
+prefill-window [57536,59520) 1984 tokens 6.567 s 302.14 tokens/s
+prefill-window [59520,61504) 1984 tokens 6.669 s 297.49 tokens/s
+prefill-window [61504,63488) 1984 tokens 6.752 s 293.86 tokens/s
+prefill-window [63488,65408) 1920 tokens 6.634 s 289.40 tokens/s
+prefill [0,65408) 65408 tokens 178.300 s 366.84 tokens/s
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Q8_0 cache moved to VRAM for decode
+Decode placement setup 1.122 s
+decode-window [65408,65440) 32 tokens 1.283 s 24.94 tokens/s
+decode-window [65440,65472) 32 tokens 1.278 s 25.04 tokens/s
+decode-window [65472,65504) 32 tokens 1.278 s 25.05 tokens/s
+decode-window [65504,65536) 32 tokens 1.278 s 25.04 tokens/s
+decode [65408,65536) 128 tokens 5.117 s 25.02 tokens/s

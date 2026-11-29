@@ -768,3 +768,82 @@ INK_Q8_PREFILL_REPLAY="$work/baseline/build/kernels.co" INK_Q8_PREFILL_REPLAY_AT
 INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1 \
   ./run.sh "${args[@]}" -n 0 > "$work/profile.log" 2>&1
 ```
+
+### Coalesced value tiles and tuned register allocation
+
+Each lane now loads its four value features for a key pair together
+and stores them in a shared-memory vector. The value dot reads the
+same vector per lane. Its FP16 packing, FP32 accumulation, and
+partial merge use the existing arithmetic order. The 512-thread tile
+uses a HIP launch bound tuned on the RX 6750 XT. With HIP 7.15,
+the reported VGPR count fell from 101 to 64. The tuned kernel
+reports six VGPR spills.
+
+The isolated probe compared the two sixteen-query kernels with the
+same synthetic Q8_0 cache, inputs, split span, and merge. At 65,408
+prior positions and 128 queries on the pitched split cache, median
+read and merge time over three trials dropped from 23.042 to
+19.612 ms (14.9%). Each trial averaged five calls and generated
+zero tokens. Every merged value matched bit for bit across all
+six probe cases.
+[Sixteen-query comparison](results/rdna2-q8-prefill-value-tile-probe.txt)
+
+The tuned kernel also matched all 393,216 merged FP32 values from
+`bd2d8b7` at the live DASLab slice beginning at 64,512. The replay
+used a 128-query slice with the same staged-tail pitch and 64 splits
+as the earlier check.
+[Tuned live replay](results/rdna2-daslab-q8-value-tile-replay-64k.txt)
+
+```sh
+mkdir "$work/sixteen"
+git archive e8e7a1e | tar -x -C "$work/sixteen"
+INK_ROCBLAS=1 "$work/sixteen/build.sh"
+cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-prefill.c \
+  -lamdhip64 -lm -o "$work/bench-q8-prefill"
+"$work/bench-q8-prefill" "$work/sixteen/build/kernels.co" build/kernels.co --same-tile
+```
+
+Use the model, environment, and `args` from the live replay recipe
+for the end-to-end benchmarks. The fixed IDs continue the repeated
+raw `LICENSE` stream. The greedy run selects each next token from
+the current logits. The CLI now keeps the peak logit in a scalar
+during the vocabulary scan. It preserves the first index on ties.
+
+```sh
+./run.sh tokenize --model "$model" --raw --file LICENSE |
+  python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
+  > "$work/decode.ids"
+"$work/sixteen/run.sh" "${args[@]}" --temperature 0 -n 128 > "$work/greedy-control.log" 2>&1
+./run.sh "${args[@]}" --decode-ids "$work/decode.ids" > "$work/forced.log" 2>&1
+./run.sh "${args[@]}" --temperature 0 -n 128 > "$work/greedy.log" 2>&1
+./tests/check-bench.py "$work/forced.log"
+./tests/check-bench.py "$work/greedy.log"
+```
+
+The runs started from empty context with 65,408 prompt tokens,
+batch 1,984, and 128 decode steps. They used global Q8_0 and
+sliding FP32 KV. Prefill kept 10,001 MiB of weights in VRAM
+and staged the mapped KV tail through a shared 135 MiB buffer.
+Each global visit started with 275 device positions and 65,261
+mapped positions. All global KV moved to VRAM before decode timing.
+
+| Kernel and decode mode | Mean prefill | Slowest prefill window | Mean decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| Previous kernel, fixed IDs | 367.32 t/s | 289.29 t/s | 25.31 t/s | 25.22 t/s |
+| Tuned kernel, fixed IDs | 382.01 t/s | 308.23 t/s | 25.35 t/s | 25.28 t/s |
+| Previous kernel and sampler, greedy | 366.84 t/s | 289.40 t/s | 25.02 t/s | 24.94 t/s |
+| Tuned kernel and sampler, greedy | 382.09 t/s | 308.14 t/s | 25.23 t/s | 25.12 t/s |
+
+Both tuned runs covered all 65,536 positions. With fixed IDs,
+mean prefill rose 4.0% and the slowest window improved 6.5%.
+Every tuned decode window met 25 t/s in both runs. Prefill remains
+below the 500 t/s target.
+[Fixed-ID run](results/rdna2-daslab-q8-value-tile-forced-64k.txt) ·
+[Greedy control](results/rdna2-daslab-q8-greedy-control-64k.txt) ·
+[Tuned greedy run](results/rdna2-daslab-q8-value-tile-greedy-64k.txt)
+
+The inference suite passed with packed-half attention enabled.
+Both model quantization checks returned zero maximum absolute
+error against the original decoders. The updated sampler produced
+the same Unsloth text for eight-token greedy and seeded
+temperature-0.7 checks against the previous sampler.
