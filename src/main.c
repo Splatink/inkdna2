@@ -36,7 +36,12 @@ static void usage(FILE *out) {
         "       inkdna tokenize --raw -p TEXT\n"
         "       inkdna test [inference|quant] [--model PATH]\n\n"
         "  serve                  Serve the OpenAI and Anthropic APIs on port 3987 (default)\n"
-        "                         Uses tuned Q8_0 global KV by default; select 64k for FP32\n"
+#ifdef INK_ROCBLAS
+        "                         Defaults to batch 2048 and adaptive Q8_0 global KV\n"
+#else
+        "                         Defaults to batch 1024 and fixed Q8_0 global KV\n"
+#endif
+        "                         Select 64k for FP32 global KV\n"
         "  --localhost-only       Serve only on IPv4 and IPv6 loopback\n"
         "  -p, --prompt TEXT       Text prompt\n"
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
@@ -137,6 +142,9 @@ static Options options(int argc, char **argv) {
     } else if (!opt.prompt_mode) {
         opt.engine.tuned_serve = true;
         opt.engine.q8_kv = true;
+#ifdef INK_ROCBLAS
+        opt.engine.batch = 2048;
+#endif
     }
 
     for (; i < argc; ++i) {
@@ -208,8 +216,13 @@ static Options options(int argc, char **argv) {
     }
     if (opt.engine.gpu_kv && opt.engine.adaptive_kv)
         fail("Choose --gpu-kv or --adaptive-kv");
-    if (opt.engine.tuned_serve && opt.engine.batch > opt.engine.context)
-        opt.engine.batch = opt.engine.context;
+    if (opt.engine.tuned_serve) {
+        if (opt.engine.batch > opt.engine.context)
+            opt.engine.batch = opt.engine.context;
+#ifdef INK_ROCBLAS
+        opt.engine.adaptive_kv = !opt.engine.gpu_kv;
+#endif
+    }
     bool serving = !opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt_mode;
     if (serving && (opt.prompt || opt.file || opt.raw || opt.dump || opt.special))
         fail("Local generation options require the prompt subcommand");

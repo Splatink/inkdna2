@@ -20,10 +20,11 @@ python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 
 python3 tests/test-api.py
 ```
 
-Repeat with `--batch 1536`, `--batch 1984`, or `--batch 2048` on the server.
-For late-context runs use `--prompt-tokens 65408` on the client and compare
-the same batch with and without `--adaptive-kv` on the server. The default
-serving cache uses global Q8_0 and sliding FP32 KV at 65,536 capacity.
+Set `--batch` on the server to compare batch sizes. For late-context runs
+use `--prompt-tokens 65408` on the client. The rocBLAS default uses batch
+2,048 and adaptive placement. Use the recorded revisions and commands to
+replay fixed-placement results. The default serving cache uses global Q8_0
+and sliding FP32 KV at 65,536 capacity.
 
 The server records whether KV migration took place and the global device and
 mapped-host positions per visit before prefill and after decode. Prefill
@@ -126,7 +127,7 @@ python3 tests/bench-serve.py --prompt-tokens 16384 --generate 128 --repeat 2
 
 ### Full 64K API requests
 
-On `f0c3c3c`, the default and the 2,048-token adaptive candidate
+On `f0c3c3c`, the former default and the 2,048-token adaptive candidate
 each served 65,408 prompt tokens from position zero and returned 128
 greedy tokens, using the full 65,536-token context capacity. Both used
 global Q8_0 and sliding FP32 KV, and kept 10,001 MiB of packed weights
@@ -147,21 +148,33 @@ The control and adaptive settings produced different greedy streams.
 Both server configurations passed the API smoke suite immediately after
 the long requests. In its identical first 20-token smoke request, the
 adaptive server spent 1.74 s to first token, including a 1.14 s reload.
-The control took 0.57 s. Adaptive placement stays opt-in for 64K workloads
-while the reload raises latency for short requests following migration.
+The control took 0.57 s. The 2,048-token adaptive configuration is now
+the rocBLAS serving default.
 [Full client and server logs](results/rdna2-daslab-serve-64k-adaptive.txt)
 
 ```sh
+# Build the historical control in a separate directory.
+work=$(mktemp -d)
+git archive f0c3c3c | tar -x -C "$work"
+INK_ROCBLAS=1 "$work/build.sh"
+
 # Control server and client in separate shells.
-INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only </dev/null
+INK_BENCH_SERVE=1 "$work/build/inkdna" serve --localhost-only </dev/null
 python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 1
 python3 tests/test-api.py
 
-# Restart with the adaptive candidate, then run its client in the other shell.
-INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 --adaptive-kv </dev/null
+# Restart with the original adaptive candidate, then run its client in the other shell.
+INK_BENCH_SERVE=1 "$work/build/inkdna" serve --localhost-only --batch 2048 --adaptive-kv </dev/null
 python3 tests/bench-serve.py --prompt-tokens 65408 --generate 128 --repeat 2
 python3 tests/test-api.py
 ```
+
+Use `./build/inkdna serve --localhost-only` on the current rocBLAS build
+to select the promoted configuration. The API smoke suite passed on that
+command. A second check capped the starting device cache with
+`INK_KV_DEVICE_TOKENS=16` and used the implicit server command. Two identical
+Chat Completions requests verified migration to VRAM on both requests and
+an engine reload before the second.
 
 The rocBLAS and native-only builds passed on this revision. The
 inference suite passed with the same DASLab GGUF. The quant suite used

@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. [DASLab GSQ-RCO IQ3_S model](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-**Performance status.** On the RX 6750 XT with DASLab IQ3_S, `serve --batch 2048 --adaptive-kv` processed two 65,408-token prompts from empty context and returned 128 greedy tokens per request. With global Q8_0 and sliding FP32 KV, mean prefill was 386.88–387.35 tokens/s and mean decode was 25.13–25.18 tokens/s. The slowest windows measured 307.98 and 25.02 tokens/s respectively. End-to-end time was 175–176 s versus 224 s on the default 1,024-token batch with fixed KV placement. The 500 prompt tokens/s target remains open. [64K API benchmark and commands](docs/benchmarks.md#full-64k-api-requests) · [Session handoff](HANDOFF.md)
+**Performance status.** The default rocBLAS `serve` configuration processed two 65,408-token prompts from empty context and returned 128 greedy tokens per request on the RX 6750 XT with DASLab IQ3_S. With batch 2,048, global Q8_0 and sliding FP32 KV, mean prefill was 386.88–387.35 tokens/s and mean decode was 25.13–25.18 tokens/s. The slowest windows measured 307.98 and 25.02 tokens/s respectively. End-to-end time was 175–176 s versus 224 s on the former 1,024-token default with fixed KV placement. The 500 prompt tokens/s target remains open. [64K API benchmark and commands](docs/benchmarks.md#full-64k-api-requests) · [Session handoff](HANDOFF.md)
 
 ## Run
 
@@ -24,7 +24,8 @@ The build detects rocBLAS development files automatically. Use `INK_ROCBLAS=1 ./
 
 | Launch or preset | Total context | Maximum prefill microbatch | Global KV |
 | --- | ---: | ---: | --- |
-| `serve` | 65,536 | 1,024 | Q8_0 |
+| `serve` with rocBLAS | 65,536 | 2,048 | Q8_0 with adaptive placement for decode |
+| `serve` in a native-only build | 65,536 | 1,024 | Q8_0 |
 | `64k` (`prompt` default) | 65,536 | 1,024 | FP32 |
 | `64k-low-scratch` | 65,536 | 128 | FP32 |
 | `64k-long` | 65,536 | 1,024 | FP32 with adaptive placement for decode |
@@ -38,14 +39,12 @@ InkDNA looks for `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` and downloads the
 With no explicit preset, the server uses packed-half prefill for global
 attention, tiled Q8_0 decode with 384-key splits, and FP32 sliding KV. Builds
 with rocBLAS use it for eligible prefill work when the batch capacity is at
-least 512. The default places global KV in VRAM as space permits and maps any
-remaining rows in system RAM. For the original FP32 serving configuration,
-run `./build/inkdna serve 64k`.
-
-For long requests, `./build/inkdna serve --batch 2048 --adaptive-kv` uses a
-larger rocBLAS batch and moves the global cache to VRAM before decode when
-the active context extends into mapped host KV. After migration, the server
-reloads the engine at the start of the next request. [Placement and timings](docs/benchmarks.md#full-64k-api-requests)
+least 512. The server places global KV in VRAM as space permits and maps any
+remaining rows in system RAM. With rocBLAS, it moves the global cache to VRAM
+before decoding a request that would use mapped host rows. After migration,
+the server reloads the engine at the start of the next request. Use `--gpu-kv`
+to place the full cache in VRAM at startup, or `serve 64k` for FP32 global KV.
+[Placement and timings](docs/benchmarks.md#full-64k-api-requests)
 
 In a terminal the ncurses dashboard shows server status, active, queued, and
 completed request counts, and a listener summary by interface and port, such as

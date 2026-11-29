@@ -34,14 +34,17 @@ telemetry. The server binds loopback and any Tailscale IPv4 and IPv6
 addresses present on `tailscale0` at startup. The binary embeds the HIP
 kernels and also provides `prompt`, `bench`, `tokenize` and `test`.
 
-Default `serve` uses a 1,024-token batch, global Q8_0 and sliding FP32 KV,
-packed-half global prefill and 384-key tiled decode. Builds with rocBLAS
-use the transposed, compact expert path for eligible batches and sort the
-routed rows before GEMM to stabilize repeated inference. The loop FFN
-sets the activation scratch bound at 50,816 FP32 values per batch token.
-The server keeps the loaded model across requests and uses the KV placement
-chosen at startup. The recorded 64K CLI benchmark used a batch of 1,984
-and moved global KV to VRAM before decode.
+Default `serve` with rocBLAS uses a 2,048-token batch, global Q8_0 and
+sliding FP32 KV, packed-half global prefill and 384-key tiled decode. It
+stages mapped host KV when the tail fits the staging buffer and moves
+the global cache to VRAM before a decode that would use mapped host rows.
+The next request reloads the engine after a migration. Native-only builds
+use batch 1,024 and fixed KV placement by default. rocBLAS uses the
+transposed, compact expert path for eligible batches and sorts the routed
+rows before GEMM. The loop FFN sets the activation scratch bound at
+50,816 FP32 values per batch token.
+The recorded 64K CLI benchmark used a batch of 1,984 and moved global KV
+to VRAM before decode.
 
 OpenAI Chat Completions and Responses, and Anthropic Messages, support
 streamed replies and client-side function tools. The
@@ -61,13 +64,13 @@ staging after migration and reload in the two adaptive 16K trials.
 The packed-half key-span and compact expert tile screens retained the
 1,024-key span and the four-expert, 1,024-row rocBLAS tile.
 
-At 64K, `serve --batch 2048 --adaptive-kv` returned identical 128-token
-streams on two 65,408-token prompts from empty context. With global
+At 64K, the current rocBLAS default returned identical 128-token streams
+on two 65,408-token prompts from empty context. With global
 Q8_0 and sliding FP32, the slowest prefill and decode windows were
 307.98 and 25.02 t/s. End-to-end time was 175–176 s versus 224 s for
-the fixed-placement default. Adaptive placement remains opt-in because
-reload raised the next 20-token request's time to first token from
-0.57 s to 1.74 s. [Full serving comparison](docs/benchmarks.md#full-64k-api-requests)
+the former fixed-placement default. Reload raised the next 20-token
+request's time to first token from 0.57 s to 1.74 s.
+[Full serving comparison](docs/benchmarks.md#full-64k-api-requests)
 
 Use the [64K CLI recipe](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation)
 and matched controls for each kernel change.
