@@ -7,11 +7,11 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The next milestone is a [performance experiment round](#next-milestone-performance-experiments).
+The next milestone is [sustained 64K prefill throughput](#next-milestone-performance-experiments).
+The following milestone adds a [128K engine profile and launch menu](#following-milestone-128k-profile-and-launch-menu).
 Use the current serving build and the tuned 64K results in the
-[session checkpoint](#session-checkpoint) as controls. Promote verified
-winners to `inkdna serve` by default and retire the superseded paths in
-the same change. See [AGENTS.md](AGENTS.md) for the promotion rule.
+[session checkpoint](#session-checkpoint) as controls. Follow the serving
+promotion rule in [AGENTS.md](AGENTS.md).
 
 ```sh
 ./build.sh
@@ -56,6 +56,13 @@ requests. A live OpenCode run verified streamed reasoning and text.
 
 ## Next milestone: performance experiments
 
+Sustain 500 prompt tokens/s as the default server fills its 64K context
+while maintaining at least 25 decode tokens/s. The last prefill window
+of 1,920 tokens took about 6.23 s at 308 tokens/s. The target budget is
+3.84 s. Profile that window and reduce the cost of global attention and
+expert GEMMs. For coding sessions, also eliminate the roughly 1.2 s
+engine reload that the next request pays after KV migration.
+
 The [serving benchmark record](docs/benchmarks.md#serving-batch-and-kv-placement)
 covers batches 1,024, 1,536, 1,984 and 2,048 at 2K and 16K. The 2,048-token
 batch gave the lowest request times in that screen and needed migration
@@ -75,29 +82,29 @@ request's time to first token from 0.57 s to 1.74 s.
 Use the [64K CLI recipe](docs/benchmarks.md#coalesced-value-tiles-and-tuned-register-allocation)
 and matched controls for each kernel change.
 
-1. Reduce engine reload latency after adaptive decode. Compare a long
-   request followed by short requests against both serving controls.
-   Also compare fixed and adaptive placement at the same 2,048-token
-   batch to isolate migration. Record prefill, time to first token,
-   decode, and VRAM and host placement. Include migration and any engine
-   reload in the API timings.
-2. Profile the tuned late-context window with
+1. Profile the tuned late-context window with
    `INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1`. The earlier control
    spent 2.695 s in packed-half global attention, 86 ms in KV staging,
    49 ms in partial merging, and 2.473 s in expert work at positions
-   63,488–65,408. The 500 t/s target gives that window 3.840 s.
+   63,488–65,408.
    The pitched-cache sweep found no late-context gain from alternate key
    spans. Test changes to the read kernel at the current 1,024-key prefill
    span and keep the 384-key decode split fixed. Compare merged FP32 outputs
    in the probe and live replay, and check logits and greedy IDs for changes
    to the reduction order.
    [Stage profile and replay recipe](docs/benchmarks.md#live-late-context-attention-replay-and-profiling)
-3. Profile expert unpack and GEMM work in the late window with the tighter
+2. Profile expert unpack and GEMM work in the late window with the tighter
    arena. The eight-expert tile consumed the staging buffer, and the
    1,536-row trial gained 0.4% on a short run while reducing staging
    capacity. Keep the transposed unpack and FP32 math when testing changes
    to expert buffer reuse. Record unpack and GEMM time, padded rows,
    and placement.
+3. Eliminate the engine reload after adaptive decode. Compare a long
+   request followed by short requests against both serving controls.
+   Also compare fixed and adaptive placement at the same 2,048-token
+   batch to isolate migration. Record prefill, time to first token,
+   decode, and VRAM and host placement. Include migration and any engine
+   reload in the API timings.
 
 Run separate profiled and unprofiled trials. Screen with 2K and 16K prompts
 and confirm with repeated 65,408-token prompts and 128 decode steps from
@@ -108,6 +115,18 @@ Verify inference against the same-file reference and run
 `python3 tests/test-api.py` against the actual serving candidate. Make the
 verified winner the default and remove older paths and options it
 supersedes. Review the legacy `serve 64k` FP32 preset in that cleanup.
+
+## Following milestone: 128K profile and launch menu
+
+Add an engine profile with 131,072 tokens of total context, including
+prompt and generated tokens. Verify full context coverage, inference
+correctness, and KV and weight placement on the RX 6750 XT with the
+DASLab IQ3_S GGUF. Record throughput as the context fills.
+
+Let users select a profile with a command-line argument and launch it
+directly. When `inkdna` runs with no arguments, show a simple profile
+selection menu before launching the engine. Include the 64K and 128K
+profiles in the menu and document both ways to select a profile.
 
 ## ncurses dashboard verification
 
