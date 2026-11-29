@@ -7,6 +7,9 @@ engine and wave32 HIP kernels. The target is at least 65,536 tokens of
 context, with 500 prompt tokens/s and 25 generated tokens/s sustained
 as the context fills.
 
+Start with the [session checkpoint](#session-checkpoint) for the
+latest benchmark and the late-context attention experiment.
+
 ```sh
 ./build.sh
 ./run.sh 64k -p 'Explain how DNS caching works.'
@@ -152,15 +155,41 @@ other GPU workloads running.
 ## Session checkpoint
 
 With `INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1` and the
-sixteen-query packed-half configuration below, the matched DASLab
-64K workload reached 367.32 t/s mean prefill and 289.29 t/s in
-its slowest prefill window. All 65,536 positions were used. Forced
-decode averaged 25.31 t/s, with a 25.22 t/s minimum window. On
-the first 3,968 prompt tokens, two trials averaged 487.57 and
+sixteen-query packed-half configuration below, `88a2926` reached
+65,536 positions on DASLab IQ3_S from empty context with 65,408
+prompt tokens, batch 1,984, 128 forced decode IDs, global Q8_0 and
+sliding FP32 KV. Prefill averaged 367.32 t/s with a minimum window
+of 289.29 t/s. Forced decode averaged 25.31 t/s with a minimum of
+25.22 t/s. Prefill still falls short of the 500 t/s window target.
+On the first 3,968 prompt tokens, two trials averaged 487.57 and
 488.09 t/s. The matched control trials measured 409.20 and
 408.24 t/s. Among the timed expert stages, GEMM remains the
 largest, at 1.797 s in the first 1,984-token window.
 [Expert prefill benchmark](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
+
+### Resume late-context attention
+
+1. Capture identical Q, packed K/V, relative queries and weights,
+   sink scores, and positions from a real DASLab prefill slice
+   near 64K. Preserve the device/tail pitches and cache boundary.
+   Replay the slice through the eight-query kernel at `bd2d8b7`
+   and the sixteen-query kernel introduced in `76f9aff`. Compare
+   the merged FP32 attention output before gating and routing.
+   Synthetic inputs and short prompts matched bit for bit. Full
+   model logits varied between repeated 64K runs, so exact parity
+   on real late-context inputs remains open.
+2. On the expert-optimized configuration, time staging, attention
+   and partial merging separately in the final prefill windows.
+   The combined run processed the final 1,920 tokens in 6.637 s
+   against a 3.840 s budget at 500 t/s. The earlier sixteen-query
+   profile spent 2.845 s in global attention for that window.
+   Use a separate unprofiled run to measure the selected change.
+3. Repeat the fixed-ID 64K benchmark for comparability, then check
+   128 ordinary greedy decode steps on the same configuration.
+   The latest run passed the decode target with forced IDs.
+   [Current 64K recipe](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
+
+### Earlier measured configurations
 
 The packed-half global prefill path now uses 16 query positions per
 workgroup and linear Q8_0 cache addressing. Before the expert changes,
@@ -202,8 +231,10 @@ of completed prefill windows.
 
 The `experiment/packed-half-experts` branch saves the tighter loop
 scratch bound and opt-in `INK_EXPERT_PACKED_HALF=1` expert tile.
-It built with rocBLAS and completed a DASLab GPU smoke run at
-65,536 capacity with global Q8_0 KV, batch 512, a 512-token
-`LICENSE` prefix, and two generated steps. Prefill measured
-269.91 tokens/s. Larger-batch VRAM fit, comparative throughput, and
-reference parity for this prototype still need testing.
+A local port of `1b7e5ff` onto `76f9aff` fit on the target GPU
+with the same weight residency and KV staging as the FP32 controls.
+It averaged 365.74 t/s on 3,968 DASLab `LICENSE` tokens from empty
+context, batch 1,984, global Q8_0 and sliding FP32 KV, and no decode.
+The original FP32 expert controls averaged 408.24–409.20 t/s on
+that workload. This prototype is a lower priority for further testing.
+[Packed-half expert trial](docs/results/rdna2-daslab-packed-half-expert-prototype-3968.txt)

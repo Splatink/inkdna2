@@ -673,11 +673,31 @@ done
 unset INK_EXPERT_TRANSPOSE INK_EXPERT_COMPACT
 ```
 
-For the 64K trial, set both options and use the fixed-ID command
-in [the query-tile comparison](#wider-packed-half-query-tiles-and-linear-cache-reads)
-with the current build. The same 65,408 prompt IDs and 128 forced
-decode IDs started from empty context. Batch size, cache precision,
-placement, and weight residency matched the earlier sixteen-query run.
+The combined 64K trial starts from empty context with the same
+65,408 prompt IDs and 128 forced decode IDs as the sixteen-query
+run. Both use batch 1,984, global Q8_0 and sliding FP32 KV.
+The expected prefill placement is 10,001 MiB of weights in VRAM,
+275 device positions and 65,261 mapped positions per global visit,
+and a 135 MiB shared staging buffer.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+work=$(mktemp -d)
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+./run.sh tokenize --model "$model" --raw --file LICENSE |
+  python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
+  > "$work/decode.ids"
+INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 INK_KV_DEVICE_TOKENS=275 \
+  INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
+  ./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+  --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984 \
+  --report-every 1984 --decode-report-every 32 --decode-ids "$work/decode.ids" \
+  > "$work/combined-64k.log" 2>&1
+./tests/check-bench.py "$work/combined-64k.log"
+```
+
+For a separate greedy decode run, replace `--decode-ids "$work/decode.ids"`
+with `--temperature 0 -n 128` and use a separate log.
 
 | Expert path | Mean prefill | Slowest prefill window | Mean forced decode | Slowest decode window |
 | --- | ---: | ---: | ---: | ---: |

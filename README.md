@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT, targeting the [DASLab GSQ-RCO IQ3_S GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF). It also supports the Unsloth UD-Q2_K_XL regression model. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
 
-**Performance status.** On DASLab IQ3_S, the native packed-half prefill path averaged 312.32 prompt tokens/s across a 65,408-token prompt starting from empty context. It averaged 24.30 tokens/s over 128 greedy decode steps. The slowest windows were 243.42 prompt and 22.96 decode tokens/s. A separate rocBLAS prefill run with the same workload sustained 26.26 tokens/s or better across all decode windows. Both runs used batch 2,048 with global Q8_0 and sliding FP32 KV. The sustained prefill target is 500 tokens/s. [Benchmark results](docs/benchmarks.md#native-packed-half-flash-at-64k) · [Session handoff](HANDOFF.md)
+**Performance status.** With packed-half global attention and the opt-in FP32 expert changes, DASLab IQ3_S reached all 65,536 positions and averaged 367.32 prompt tokens/s. The run started from empty context and used 65,408 prompt tokens, batch 1,984, 128 forced decode steps, global Q8_0 and sliding FP32 KV. Its slowest prefill window was 289.29 tokens/s against a 500 tokens/s target. Forced decode averaged 25.31 tokens/s with a 25.22 tokens/s minimum window. A separate rocBLAS configuration measured 26.26 tokens/s in its slowest greedy decode window. [Latest benchmark and command](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups) · [Greedy decode run](docs/benchmarks.md#decode-split-size) · [Session handoff](HANDOFF.md)
 
 ## Run
 
@@ -68,6 +68,8 @@ INK_ROCBLAS=1 ./build.sh
 ```
 
 This uses FP32 BLAS for large dense and expert projections and qualifying full and sliding-window attention slices. The custom kernels handle smaller workloads and generation.
+
+For rocBLAS expert prefill, set `INK_EXPERT_TRANSPOSE=1` to unpack weights directly into the layout used by GEMM and `INK_EXPERT_COMPACT=1` to reduce padding by grouping experts with similar routed token counts. Both options apply to eligible batches of at least 512 tokens and use FP32. Set `INK_PROFILE_EXPERTS=1` in a separate profiling run to measure unpack, gather, GEMM and scatter time. [Expert tuning and verification](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups)
 
 ## Verify and benchmark
 
