@@ -13,6 +13,8 @@ find_path(INK_PCRE2_INCLUDE_DIR pcre2.h REQUIRED)
 find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
 find_package(CURL 7.85 REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+set(CURSES_NEED_WIDE TRUE)
+find_package(Curses REQUIRED)
 
 add_executable(inkdna
     src/common.c
@@ -20,7 +22,9 @@ add_executable(inkdna
     src/gguf.c
     src/main.c
     src/model.c
+    src/telemetry.c
     src/tokenizer.c
+    src/tui.c
     src/verify.c
     src/verify_quant.c
 )
@@ -31,9 +35,9 @@ set_target_properties(inkdna PROPERTIES
 )
 target_compile_definitions(inkdna PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
 target_compile_options(inkdna PRIVATE -Wall -Wextra)
-target_include_directories(inkdna PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}")
+target_include_directories(inkdna PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}" ${CURSES_INCLUDE_DIRS})
 target_link_libraries(inkdna PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" "${CMAKE_DL_LIBS}"
-    CURL::libcurl OpenSSL::Crypto m)
+    CURL::libcurl OpenSSL::Crypto ${CURSES_LIBRARIES} m)
 
 set(ink_hip_definitions)
 if(INK_ROCBLAS)

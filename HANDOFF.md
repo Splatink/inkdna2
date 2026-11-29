@@ -7,13 +7,13 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The next milestones cover first-run setup and the terminal UI.
-Further performance tuning is on hold during this work.
-The [session checkpoint](#session-checkpoint) records the current 64K baseline.
+First-run setup and the terminal UI are implemented. The
+[session checkpoint](#session-checkpoint) records the current 64K baseline
+and the remaining prefill target.
 
 ```sh
 ./build.sh
-./build/inkdna 64k -p 'Explain how DNS caching works.'
+./build/inkdna serve
 ./build/inkdna test inference
 ./build/inkdna test quant
 ```
@@ -21,18 +21,14 @@ The [session checkpoint](#session-checkpoint) records the current 64K baseline.
 The quant verifier requires a built original InkDNA reference checkout
 (configurable with `INK_REF`). See [README.md](README.md) for presets.
 
-## Next milestones
-
-**Turn the interactive front end into a TUI.** Use the interactive
-   `./build/inkdna` entry point for prompt input, streamed output, and model
-   download, loading, prefill, and decode status. Display prompt and
-   generation tokens/s separately, plus GPU utilization, VRAM use, CPU
-   utilization, and system RAM use. Keep batch and benchmark commands
-   usable from scripts.
+## First-run setup and terminal UI
 
 First-run model setup is implemented in `inkdna`. It reuses the default
 GGUF, fetches the pinned DASLab file when missing, and verifies its
 size and SHA-256 before publication. Local overrides take precedence.
+Run `inkdna` or `inkdna serve` in a terminal for prompt editing,
+streamed completions, phase status and hardware telemetry. The binary
+embeds the HIP kernels and also provides `bench`, `tokenize` and `test`.
 
 ## Recorded baselines
 

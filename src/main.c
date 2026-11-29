@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "model.h"
 #include "tokenizer.h"
+#include "tui.h"
 #include "verify.h"
 
 #include <ctype.h>
@@ -30,6 +31,7 @@ static void usage(FILE *out) {
         "       inkdna bench --prompt-tokens COUNT [options]\n"
         "       inkdna tokenize --raw -p TEXT\n"
         "       inkdna test [inference|quant] [--model PATH]\n\n"
+        "  serve                  Open the terminal UI when stdin and stdout are terminals\n"
         "  -p, --prompt TEXT       Text prompt\n"
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
         "  -n, --generate N       Maximum generated tokens (default 256, bench 128)\n"
@@ -266,13 +268,6 @@ static Tokens read_ids(const char *path, unsigned vocab) {
     return ids;
 }
 
-static double seconds(void) {
-    struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t))
-        fail("Cannot read monotonic clock");
-    return t.tv_sec + t.tv_nsec * 1e-9;
-}
-
 static unsigned random_u32(unsigned *rng) {
     unsigned x = *rng;
     x ^= x << 13;
@@ -318,54 +313,187 @@ static void report(const char *phase, int start, int count, double elapsed) {
             elapsed, count / elapsed);
 }
 
-int main(int argc, char **argv) {
-    Options opt = options(argc, argv);
-    char *default_path = opt.model && *opt.model ? nullptr : default_model_path(nullptr, nullptr);
-    Gguf g = gguf_open(default_path ? default_path : opt.model);
-    free(default_path);
-    if (opt.test) {
-        if (!strcmp(opt.test, "quant"))
-            verify_quant(&g, opt.kernels);
-        else
-            verify_inference(&g, opt.kernels);
-        gguf_close(&g);
-        return 0;
+static Tokens encode_prompt(const Options *opt, Tokenizer *tokenizer, Text prompt) {
+    Tokens tokens = {};
+    if (opt->raw)
+        tokenizer_encode(tokenizer, prompt, &tokens);
+    else
+        tokenizer_chat(tokenizer, prompt, opt->effort, &tokens);
+    return tokens;
+}
+
+static void run_tokens(Options opt, const Gguf *model, Tokenizer *tokenizer, Tokens tokens,
+                       Tokens forced, Tui *tui) {
+    if ((size_t)opt.batch > tokens.count)
+        opt.batch = tokens.count;
+    if (tui)
+        tui_status(tui, "Loading model weights on GPU", 0, 0);
+    Engine *engine = engine_open(model, opt.kernels, opt.context, opt.batch, opt.gpu_kv,
+                                 opt.adaptive_kv, opt.blas_prefill, opt.q8_kv, opt.profile,
+                                 opt.record_experts);
+    int vocab = engine_vocab(engine);
+    float *logits = allocate(vocab, sizeof *logits);
+    if (forced.count)
+        fprintf(stderr, "Forced decode IDs %zu\n", forced.count);
+    if (tui) {
+        tui_gpu_ready(tui);
+        tui_status(tui, "Prefill", 0, tokens.count);
     }
-    Tokenizer *t = tokenizer_open(&g);
-    char *interactive = nullptr;
-    if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {
-        fputs("Prompt> ", stderr);
-        size_t capacity = 0;
-        if (getline(&interactive, &capacity, stdin) < 0)
-            fail("No prompt supplied");
-        opt.prompt = interactive;
+    double start = monotonic_seconds(), window_start = start;
+    int window = 0;
+    bool need_logits = opt.generate || opt.dump;
+    for (int i = 0; i < (int)tokens.count;) {
+        int count = (int)tokens.count - i;
+        if (count > opt.batch)
+            count = opt.batch;
+        if (opt.benchmark && count > opt.report - (i - window))
+            count = opt.report - (i - window);
+        bool last = i + count == (int)tokens.count;
+        engine_submit(engine, tokens.data + i, count, last && need_logits ? logits : nullptr);
+        i += count;
+        if (opt.benchmark && (i - window >= opt.report || last)) {
+            double now = monotonic_seconds();
+            report("prefill-window", window, i - window, now - window_start);
+            engine_profile_window(engine, "prefill", window, i - window);
+            window = i;
+            window_start = now;
+        }
+        if (tui) {
+            tui_rates(tui, i / (monotonic_seconds() - start), NAN);
+            tui_status(tui, "Prefill", i, tokens.count);
+        }
     }
-    const char *default_prompt =
+    double prefill_elapsed = monotonic_seconds() - start;
+    double prefill_rate = tokens.count / prefill_elapsed;
+    if (!tui)
+        report("prefill", 0, tokens.count, prefill_elapsed);
+    if (opt.dump)
+        save_logits(opt.dump, logits, vocab);
+    unsigned rng = opt.seed ? opt.seed : 1;
+    if (tui && opt.generate)
+        tui_status(tui, "Preparing generation", 0, 0);
+    double preparation = monotonic_seconds();
+    if (engine_prepare_decode(engine, opt.generate) && !tui)
+        fprintf(stderr, "Decode placement setup %.3f s\n", monotonic_seconds() - preparation);
+
+    if (tui && opt.generate)
+        tui_status(tui, "Decoding", 0, opt.generate);
+    start = window_start = monotonic_seconds();
+    int decoded = 0, emitted = 0;
+    int prefill_end = engine_position(engine);
+    window = 0;
+    while (emitted < opt.generate) {
+        int token = forced.count ? forced.data[emitted] : sample(logits, vocab, opt.temperature, &rng);
+        if (!opt.benchmark) {
+            if (tokenizer_stop(tokenizer, token))
+                break;
+            Text piece = tokenizer_piece(tokenizer, token, opt.special);
+            if (tui) {
+                tui_output(tui, piece);
+            } else {
+                if (piece.size)
+                    fwrite(piece.data, 1, piece.size, stdout);
+                fflush(stdout);
+            }
+        }
+        ++emitted;
+        if (engine_position(engine) >= opt.context || (!opt.benchmark && emitted == opt.generate))
+            break;
+        engine_submit(engine, &token, 1, logits);
+        ++decoded;
+        if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
+            double now = monotonic_seconds();
+            report("decode-window", prefill_end + window, decoded - window, now - window_start);
+            engine_profile_window(engine, "decode", prefill_end + window, decoded - window);
+            window = decoded;
+            window_start = now;
+        }
+        if (tui) {
+            tui_rates(tui, prefill_rate, decoded / (monotonic_seconds() - start));
+            tui_status(tui, "Decoding", emitted, opt.generate);
+        }
+    }
+    double decode_elapsed = monotonic_seconds() - start;
+    if (tui) {
+        tui_rates(tui, prefill_rate, decoded ? decoded / decode_elapsed : NAN);
+        if (opt.generate)
+            tui_output(tui, (Text){"\n\n", 2});
+        tui_status(tui, "Complete", emitted, opt.generate);
+    } else {
+        if (decoded)
+            report("decode", prefill_end, decoded, decode_elapsed);
+        if (!opt.benchmark && opt.generate)
+            putchar('\n');
+    }
+    free(logits);
+    engine_close(engine);
+}
+
+static void serve_terminal(Options opt, const Gguf *model, Tokenizer *tokenizer, Tui *tui) {
+    tui_status(tui, "Ready", 0, 0);
+    for (;;) {
+        Text prompt = tui_read_prompt(tui);
+        if (!prompt.data)
+            return;
+        tui_rates(tui, NAN, NAN);
+        tui_status(tui, "Tokenizing prompt", 0, 0);
+        Tokens tokens = encode_prompt(&opt, tokenizer, prompt);
+        if (!tokens.count || tokens.count > (size_t)opt.context) {
+            tui_status(tui, tokens.count ? "Prompt exceeds the context limit" : "Empty prompt", 0, 0);
+        } else {
+            tui_output(tui, (Text){"You > ", 6});
+            tui_output(tui, prompt);
+            tui_output(tui, (Text){"\n\n", 2});
+            if (opt.generate)
+                tui_output(tui, (Text){"Inkling > ", 10});
+            run_tokens(opt, model, tokenizer, tokens, (Tokens){}, tui);
+        }
+        free(tokens.data);
+        free((char *)prompt.data);
+    }
+}
+
+static void run_cli(Options opt, const Gguf *model, Tokenizer *tokenizer) {
+    static const char default_prompt[] =
         "The quick brown fox jumps over the lazy dog. The sentence uses each letter of the English alphabet. "
         "Typography samples often include it to show how a font renders lowercase letters. ";
-    Text prompt = opt.prompt_ids  ? (Text){}
-                  : opt.file      ? read_prompt(opt.file)
-                  : opt.prompt    ? (Text){opt.prompt, strlen(opt.prompt)}
-                  : opt.benchmark ? (Text){default_prompt, strlen(default_prompt)}
-                                  : read_prompt("-");
-    Tokens tokens = {};
+    Text prompt = {};
+    bool owns_prompt = false;
+    if (opt.file) {
+        prompt = read_prompt(opt.file);
+        owns_prompt = true;
+    } else if (opt.prompt) {
+        prompt = (Text){opt.prompt, strlen(opt.prompt)};
+    } else if (opt.benchmark) {
+        prompt = (Text){default_prompt, sizeof default_prompt - 1};
+    } else if (opt.tokenize && isatty(STDIN_FILENO)) {
+        fputs("Prompt> ", stderr);
+        char *line = nullptr;
+        size_t capacity = 0;
+        ssize_t length = getline(&line, &capacity, stdin);
+        if (length < 0)
+            fail("No prompt supplied");
+        prompt = (Text){line, (size_t)length};
+        owns_prompt = true;
+    } else {
+        prompt = read_prompt("-");
+        owns_prompt = true;
+    }
+
     Tokens forced = {};
-    unsigned vocab_size =
-        (opt.prompt_ids || opt.decode_ids) ? gguf_u32(&g, "inkling2_loop.vocab_size_unpadded") : 0;
+    unsigned vocab = (opt.prompt_ids || opt.decode_ids)
+                         ? gguf_u32(model, "inkling2_loop.vocab_size_unpadded")
+                         : 0;
     if (opt.decode_ids) {
-        forced = read_ids(opt.decode_ids, vocab_size);
+        forced = read_ids(opt.decode_ids, vocab);
         if (opt.explicit_decode_count && (size_t)opt.generate != forced.count)
             fail("--generate must equal the decode ID count (%zu)", forced.count);
         opt.generate = forced.count;
     }
-    if (opt.prompt_ids) {
-        tokens = read_ids(opt.prompt_ids, vocab_size);
-        if (opt.explicit_prompt_count && (size_t)opt.bench_prompt != tokens.count)
-            fail("--prompt-tokens must equal the prompt ID count (%zu)", tokens.count);
-    } else if (opt.raw)
-        tokenizer_encode(t, prompt, &tokens);
-    else
-        tokenizer_chat(t, prompt, opt.effort, &tokens);
+    Tokens tokens = opt.prompt_ids ? read_ids(opt.prompt_ids, vocab)
+                                   : encode_prompt(&opt, tokenizer, prompt);
+    if (opt.prompt_ids && opt.explicit_prompt_count && (size_t)opt.bench_prompt != tokens.count)
+        fail("--prompt-tokens must equal the prompt ID count (%zu)", tokens.count);
     if (!tokens.count)
         fail("Empty prompt");
     if (opt.tokenize) {
@@ -382,80 +510,42 @@ int main(int argc, char **argv) {
         size_t context_use = tokens.count + (opt.benchmark ? opt.generate : 0);
         if (context_use > (size_t)opt.context)
             fail("Run needs %zu context tokens, capacity is %d", context_use, opt.context);
-        if ((size_t)opt.batch > tokens.count)
-            opt.batch = tokens.count;
-        Engine *e = engine_open(&g, opt.kernels, opt.context, opt.batch, opt.gpu_kv, opt.adaptive_kv,
-                                opt.blas_prefill, opt.q8_kv, opt.profile, opt.record_experts);
-        int vocab = engine_vocab(e);
-        float *logits = allocate(vocab, sizeof *logits);
-        if (forced.count)
-            fprintf(stderr, "Forced decode IDs %zu\n", forced.count);
-        double start = seconds(), window_start = start;
-        int window = 0;
-        int need_logits = opt.generate || opt.dump;
-        for (int i = 0; i < (int)tokens.count;) {
-            int count = tokens.count - i;
-            if (count > opt.batch)
-                count = opt.batch;
-            if (opt.benchmark && count > opt.report - (i - window))
-                count = opt.report - (i - window);
-            bool last = i + count == (int)tokens.count;
-            engine_submit(e, tokens.data + i, count, last && need_logits ? logits : nullptr);
-            i += count;
-            if (opt.benchmark && (i - window >= opt.report || last)) {
-                double now = seconds();
-                report("prefill-window", window, i - window, now - window_start);
-                engine_profile_window(e, "prefill", window, i - window);
-                window = i;
-                window_start = now;
-            }
-        }
-        report("prefill", 0, tokens.count, seconds() - start);
-        if (opt.dump)
-            save_logits(opt.dump, logits, vocab);
-        unsigned rng = opt.seed ? opt.seed : 1;
-        double preparation = seconds();
-        if (engine_prepare_decode(e, opt.generate))
-            fprintf(stderr, "Decode placement setup %.3f s\n", seconds() - preparation);
-        start = window_start = seconds();
-        int decoded = 0, emitted = 0;
-        int prefill_end = engine_position(e);
-        window = 0;
-        for (; emitted < opt.generate; ++emitted) {
-            int token =
-                forced.count ? forced.data[emitted] : sample(logits, vocab, opt.temperature, &rng);
-            if (!opt.benchmark) {
-                if (tokenizer_stop(t, token))
-                    break;
-                Text piece = tokenizer_piece(t, token, opt.special);
-                if (piece.size)
-                    fwrite(piece.data, 1, piece.size, stdout);
-                fflush(stdout);
-            }
-            if (engine_position(e) >= opt.context || (!opt.benchmark && emitted + 1 == opt.generate))
-                break;
-            engine_submit(e, &token, 1, logits);
-            ++decoded;
-            if (opt.benchmark && (decoded - window >= opt.decode_report || decoded == opt.generate)) {
-                double now = seconds();
-                report("decode-window", prefill_end + window, decoded - window, now - window_start);
-                engine_profile_window(e, "decode", prefill_end + window, decoded - window);
-                window = decoded;
-                window_start = now;
-            }
-        }
-        if (decoded)
-            report("decode", prefill_end, decoded, seconds() - start);
-        if (!opt.benchmark && opt.generate)
-            putchar('\n');
-        free(logits);
-        engine_close(e);
+        run_tokens(opt, model, tokenizer, tokens, forced, nullptr);
     }
-    if (opt.file || (!opt.prompt && !opt.benchmark))
+    if (owns_prompt)
         free((char *)prompt.data);
-    free(interactive);
     free(tokens.data);
     free(forced.data);
-    tokenizer_close(t);
-    gguf_close(&g);
+}
+
+int main(int argc, char **argv) {
+    Options opt = options(argc, argv);
+    Tui *tui = nullptr;
+    if (!opt.test && !opt.benchmark && !opt.tokenize && !opt.prompt && !opt.file &&
+        isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+        tui = tui_open();
+        tui_status(tui, "Checking model", 0, 0);
+    }
+
+    char *default_path = opt.model && *opt.model ? nullptr
+                                               : default_model_path(tui ? tui_download : nullptr, tui);
+    if (tui)
+        tui_status(tui, "Loading model and tokenizer", 0, 0);
+    Gguf model = gguf_open(default_path ? default_path : opt.model);
+    free(default_path);
+    if (opt.test) {
+        if (!strcmp(opt.test, "quant"))
+            verify_quant(&model, opt.kernels);
+        else
+            verify_inference(&model, opt.kernels);
+    } else {
+        Tokenizer *tokenizer = tokenizer_open(&model);
+        if (tui)
+            serve_terminal(opt, &model, tokenizer, tui);
+        else
+            run_cli(opt, &model, tokenizer);
+        tokenizer_close(tokenizer);
+    }
+    gguf_close(&model);
+    tui_close();
 }

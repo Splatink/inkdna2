@@ -1,15 +1,16 @@
 # InkDNA2
 
-An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT, targeting the [DASLab GSQ-RCO IQ3_S GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF). It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
+An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. [DASLab GSQ-RCO IQ3_S model](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
 **Performance status.** With packed-half global attention and the opt-in FP32 expert changes, DASLab IQ3_S reached all 65,536 positions and averaged 367.32 prompt tokens/s. The run started from empty context and used 65,408 prompt tokens, batch 1,984, 128 forced decode steps, global Q8_0 and sliding FP32 KV. Its slowest prefill window was 289.29 tokens/s against a 500 tokens/s target. Forced decode averaged 25.31 tokens/s with a 25.22 tokens/s minimum window. A separate rocBLAS configuration measured 26.26 tokens/s in its slowest greedy decode window. [Latest benchmark and command](docs/benchmarks.md#transposed-expert-weights-and-compact-gemm-groups) · [Greedy decode run](docs/benchmarks.md#decode-split-size) · [Session handoff](HANDOFF.md)
 
 ## Run
 
-Install CMake 3.21 or newer, Ninja, a C23 compiler with `#embed` and the C23 standard headers, the HIP compiler and AMD runtime, and development headers for PCRE2, libcurl 7.85 or newer, and OpenSSL. The tested host compiler is GCC 15.3. Build and start generation:
+Install CMake 3.21 or newer, Ninja, a C23 compiler with `#embed` and the C23 standard headers, the HIP compiler and AMD runtime, and development headers for PCRE2, libcurl 7.85 or newer, OpenSSL, and wide-character ncurses. The tested host compiler is GCC 15.3. Build and start generation:
 
 ```sh
 ./build.sh
+./build/inkdna serve
 ./build/inkdna 64k -p 'Write a minimal HTML page with the title Hello.'
 ./build/inkdna 64k-low-scratch --file prompt.txt -n 128
 ./build/inkdna 64k-long --file large-prompt.txt -n 128
@@ -33,7 +34,16 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 
 InkDNA looks for `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` and downloads the 10.64 GiB DASLab model from Hugging Face if the file is missing. It reports progress, verifies the byte count and SHA-256, and installs the verified file atomically. An interrupted transfer starts over on the next attempt. Use `--model PATH` or `INK_MODEL` to select a local file directly. [Pinned DASLab model revision](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/fd4373458329aca8f2e34bf05249c010fc5ccd19)
 
-Run `./build/inkdna --help` for the full CLI. Run `./build/inkdna` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
+Run `inkdna` or `inkdna serve` in a terminal to open the TUI. It shows
+model setup, prefill and generation status, separate prompt and
+generation rates, and system CPU, RAM, GPU and VRAM readings. Press
+Enter to submit, Page Up or Page Down to scroll through output, and
+Ctrl+D at the prompt to quit. Ctrl+C cancels active work. Each prompt
+starts with fresh model context.
+
+Run `./build/inkdna --help` for the full CLI. Pass `--prompt` or
+`--file` for plain output on stdout, or `--file -` to read from stdin.
+Use `--raw` for base completion and `--temperature 0` for greedy generation.
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 
@@ -83,7 +93,7 @@ For rocBLAS expert prefill, set `INK_EXPERT_TRANSPOSE=1` to unpack weights direc
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
-Both checks default to DASLab IQ3_S. The inference check uses fixed tokenizer and greedy completion fixtures from original InkDNA. The quantization check compares GPU decoding against the original InkDNA checkout. Set `INK_REF` to its built engine directory and `INK_MODEL` if your GGUF is stored elsewhere. [Reference fixture and commands](docs/benchmarks.md#daslab-inference-regression)
+Both checks default to DASLab IQ3_S. The inference check uses fixed tokenizer and greedy completion fixtures from original InkDNA. The quantization check loads the original InkDNA checkout's GGML reference library. Set `INK_REF` to its built engine directory and `INK_MODEL` if your GGUF is stored elsewhere. [Reference fixture and commands](docs/benchmarks.md#daslab-inference-regression)
 
 For fixed token workloads, pass `--prompt-ids PATH` and `--decode-ids PATH`
 to `bench`. Both accept comma-separated or whitespace-separated token IDs.
