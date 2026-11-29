@@ -34,6 +34,113 @@ Server time to first token includes any migration and engine reload. Client
 time to first content also includes HTTP overhead and waits for a text or
 reasoning delta. Client total time includes the complete event stream.
 
+### Serving batch screen
+
+Revision `ae43872` ran on the RX 6750 XT with HIP 7.15, rocBLAS and the
+default DASLab IQ3_S GGUF. Each configuration served two 2,048-token
+requests followed by two 16,384-token requests. All started at position
+zero and emitted 128 greedy tokens. The first 2,048-token request had a
+freshly loaded engine. The rest reused that engine. Every server placed
+10,001 MiB of weights in VRAM and kept its startup KV placement throughout.
+
+| Batch | Global KV device / host positions per visit | Prefill KV staging | Prompt tokens | Mean prefill range (t/s) | Slowest prefill window (t/s) | Mean decode range (t/s) | Slowest decode window (t/s) | First content range (s) | Total range (s) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 25,195 / 40,341 | 83 MiB | 2,048 | 379.38–401.24 | 365.46 | 26.92–27.03 | 26.77 | 5.18–5.48 | 9.81–10.12 |
+| 1,536 | 12,666 / 52,870 | 109 MiB | 2,048 | 382.00–404.38 | 277.35 | 27.02–27.06 | 26.94 | 5.14–5.44 | 9.76–10.07 |
+| 1,984 | 1,652 / 63,884 | 132 MiB | 2,048 | 408.03–434.23 | 70.52 | 26.83–26.86 | 26.72 | 4.79–5.10 | 9.45–9.76 |
+| 2,048 | 275 / 65,261 | 135 MiB | 2,048 | 488.69–526.20 | 488.69 | 25.72–25.80 | 25.65 | 3.97–4.27 | 8.82–9.13 |
+| 1,024 | 25,195 / 40,341 | 83 MiB | 16,384 | 369.60–371.45 | 344.45 | 26.54–26.68 | 26.33 | 44.19–44.42 | 48.88–49.13 |
+| 1,536 | 12,666 / 52,870 | 109 MiB | 16,384 | 429.72–429.84 | 344.52 | 23.62–23.65 | 23.55 | 38.21–38.22 | 43.50–43.51 |
+| 1,984 | 1,652 / 63,884 | 132 MiB | 16,384 | 458.97–459.04 | 245.67 | 14.62–14.65 | 14.57 | 35.83–35.85 | 44.37–44.39 |
+| 2,048 | 275 / 65,261 | 135 MiB | 16,384 | 478.51–478.70 | 443.36 | 13.99–14.01 | 13.96 | 34.38–34.39 | 43.31–43.32 |
+
+The 1,984-token batch left a 64-token final submission at 2K, below the
+512-token minimum for rocBLAS experts. Batch 2,048 completed each request
+fastest in this screen. At 16K all three larger batches read mapped host KV
+during decode and missed the 25 t/s window target. Every setting missed the
+500 t/s prefill target in at least one measured window. Repeated greedy
+requests returned different stream-content hashes at both prompt lengths,
+including on the default. The short API smoke suite passed on the default.
+[Client results and server windows](results/rdna2-daslab-serve-screen.txt)
+
+### Packed-half prefill key spans
+
+Use the tuned HIP code object on both sides to isolate the key span.
+Each side gets its own split count, merge kernel, and shared memory size.
+The pitched-cache case below uses 65,408 prior positions, 128 queries,
+275 device-prefix positions, global Q8_0 KV and zero generated tokens.
+Each value is the median of three trials, with five read and merge calls
+per trial. Both sides use the sixteen-query tile.
+
+```sh
+work=$(mktemp -d)
+cc -std=c23 -O2 -D__HIP_PLATFORM_AMD__ -Isrc tests/bench-q8-prefill.c \
+  -lamdhip64 -lm -o "$work/bench-q8-prefill"
+for span in 1024 512 768 1280 1536 2048; do
+  "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile "$span"
+done
+```
+
+| Candidate span | Matched 1,024-key control (ms) | Candidate (ms) | Maximum absolute FP32 output delta |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 19.672 | 19.627 | 0 |
+| 512 | 19.656 | 20.102 | 6.55e-6 |
+| 768 | 19.753 | 19.810 | 7.20e-6 |
+| 1,280 | 19.674 | 19.818 | 8.16e-6 |
+| 1,536 | 19.670 | 19.790 | 7.87e-6 |
+| 2,048 | 19.664 | 19.713 | 6.89e-6 |
+
+The 1,024-key control matched every merged value bit for bit in all seven
+probe cases. Every alternate span took at least as long at 64K and changed
+the reduction order. The serving prefill and decode spans stay at 1,024 and
+384 keys respectively. [Full split sweep](results/rdna2-q8-prefill-key-span-probe.txt)
+
+### Compact FP32 expert tile screen
+
+The control and four source variants ran 3,968 raw `LICENSE` tokens
+from position zero in two 1,984-token windows, with zero generated
+tokens and 65,536 context capacity. Global KV was Q8_0 and sliding KV
+was FP32. Each variant used 10,001 MiB of VRAM for weights and placed
+275 global KV positions per visit on device and 65,261 in mapped host
+memory. The last four columns report the second window in a separate
+profiled run. The prefill mean comes from the unprofiled run.
+
+| Group cap | Routed rows per GEMM | Prefill KV staging | Mean prefill (t/s) | Expert unpack (ms) | Expert GEMM (ms) | Routed / padded rows | Global attention reads (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1,024 | 135 MiB | 489.91 | 466.157 | 1,829.091 | 1,523,712 / 1,598,720 | 120.081 |
+| 2 | 1,024 | 135 MiB | 484.99 | 464.872 | 1,876.353 | 1,523,712 / 1,584,448 | 120.080 |
+| 8 | 1,024 | 3 MiB | 426.80 | 496.743 | 1,845.778 | 1,523,712 / 1,609,040 | 993.612 |
+| 4 | 512 | 135 MiB | 487.76 | 464.320 | 1,850.032 | 1,523,712 / 1,606,496 | 120.084 |
+| 4 | 1,536 | 119 MiB | 492.05 | 465.669 | 1,810.915 | 1,523,712 / 1,598,752 | 120.081 |
+
+The eight-expert scratch allocation left too little staging for the
+second window, where global attention read the tail directly from host
+memory. The 1,536-row tile gained 0.4% on one unprofiled run and reduced
+staging capacity by 16 MiB. A tail of 65,261 Q8_0 positions requires
+about 135 MiB for staging. The screen retains the four-expert,
+1,024-row control. [Unprofiled and profiled runs](results/rdna2-daslab-expert-tile-screen.txt)
+
+```sh
+work=$(mktemp -d)
+model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+for config in '4 1024' '2 1024' '8 1024' '4 512' '4 1536'; do
+  read -r group tile <<< "$config"
+  trial="$work/g$group-t$tile"
+  mkdir "$trial"
+  git archive ae43872 | tar -x -C "$trial"
+  sed -i -e "s/blas_expert_group = 4/blas_expert_group = $group/" \
+    -e "s/blas_expert_tile = 1024/blas_expert_tile = $tile/" "$trial/src/engine.c"
+  INK_ROCBLAS=1 "$trial/build.sh"
+  export INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 INK_KV_DEVICE_TOKENS=275
+  export INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384
+  args=(bench --model "$model" --q8-kv --blas-prefill --file LICENSE --context 65536
+        --prompt-tokens 3968 --batch 1984 --report-every 1984 -n 0)
+  "$trial/build/inkdna" "${args[@]}" > "$trial/unprofiled.log" 2>&1
+  INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1 \
+    "$trial/build/inkdna" "${args[@]}" > "$trial/profiled.log" 2>&1
+done
+```
+
 ## Historical benchmarks
 
 | Run | Context capacity | Prompt / decode tokens | Microbatch | Prefill tokens/s | Decode tokens/s |

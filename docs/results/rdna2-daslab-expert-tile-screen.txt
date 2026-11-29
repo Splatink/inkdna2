@@ -1,0 +1,192 @@
+InkDNA2 ae43872, RX 6750 XT, HIP 7.15, INK_ROCBLAS=1, default DASLab IQ3_S.
+Candidates changed only blas_expert_group and blas_expert_tile.
+
+Expert group cap 4, routed rows per GEMM 1024
+
+Unprofiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.089 s 485.15 tokens/s
+prefill-window [1984,3968) 1984 tokens 4.010 s 494.78 tokens/s
+prefill [0,3968) 3968 tokens 8.099 s 489.91 tokens/s
+
+Profiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.142 s 478.95 tokens/s
+GPU profile prefill [0,1984) ms other=266.895 qkvr=631.816 sliding-attention=397.544 global-attention=63.254 attention-output=279.769 router=45.785 experts=2449.889 expert-unpack=463.002 expert-gather=81.803 expert-gemm=1799.192 expert-scatter=76.516 global-kv-stage=2.336 global-read=45.864 global-merge=2.060 expert-rows=1523712/1599120
+prefill-window [1984,3968) 1984 tokens 4.063 s 488.29 tokens/s
+GPU profile prefill [1984,3968) ms other=263.666 qkvr=401.387 sliding-attention=438.073 global-attention=143.524 attention-output=280.918 router=46.065 experts=2483.607 expert-unpack=466.157 expert-gather=82.093 expert-gemm=1829.091 expert-scatter=76.899 global-kv-stage=4.961 global-read=120.081 global-merge=3.540 expert-rows=1523712/1598720
+prefill [0,3968) 3968 tokens 8.206 s 483.57 tokens/s
+GPU profile prefill, other 265.280 ms/batch
+GPU profile prefill, QKVR projections/norms 516.601 ms/batch
+GPU profile prefill, sliding attention scores 417.809 ms/batch
+GPU profile prefill, global attention scores 103.389 ms/batch
+GPU profile prefill, attention gate/output 280.344 ms/batch
+GPU profile prefill, router 45.925 ms/batch
+GPU profile prefill, expert projections/activation 2466.748 ms/batch
+GPU profile prefill, expert unpack 464.579 ms/batch
+GPU profile prefill, expert gather 81.948 ms/batch
+GPU profile prefill, expert GEMM 1814.142 ms/batch
+GPU profile prefill, expert scatter 76.707 ms/batch
+GPU profile prefill, global KV staging 3.648 ms/batch
+GPU profile prefill, global packed-half attention 82.972 ms/batch
+GPU profile prefill, global partial merge 2.800 ms/batch
+
+Expert group cap 2, routed rows per GEMM 1024
+
+Unprofiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.131 s 480.27 tokens/s
+prefill-window [1984,3968) 1984 tokens 4.051 s 489.80 tokens/s
+prefill [0,3968) 3968 tokens 8.182 s 484.99 tokens/s
+
+Profiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.228 s 469.23 tokens/s
+GPU profile prefill [0,1984) ms other=267.601 qkvr=633.755 sliding-attention=396.535 global-attention=63.473 attention-output=279.179 router=45.806 experts=2532.620 expert-unpack=461.835 expert-gather=98.422 expert-gemm=1849.184 expert-scatter=94.806 global-kv-stage=2.336 global-read=46.000 global-merge=2.068 expert-rows=1523712/1583936
+prefill-window [1984,3968) 1984 tokens 4.142 s 478.99 tokens/s
+GPU profile prefill [1984,3968) ms other=262.960 qkvr=397.989 sliding-attention=438.484 global-attention=143.522 attention-output=280.090 router=45.972 experts=2563.736 expert-unpack=464.872 expert-gather=98.941 expert-gemm=1876.353 expert-scatter=95.239 global-kv-stage=4.953 global-read=120.080 global-merge=3.538 expert-rows=1523712/1584448
+prefill [0,3968) 3968 tokens 8.370 s 474.06 tokens/s
+GPU profile prefill, other 265.280 ms/batch
+GPU profile prefill, QKVR projections/norms 515.872 ms/batch
+GPU profile prefill, sliding attention scores 417.509 ms/batch
+GPU profile prefill, global attention scores 103.497 ms/batch
+GPU profile prefill, attention gate/output 279.634 ms/batch
+GPU profile prefill, router 45.889 ms/batch
+GPU profile prefill, expert projections/activation 2548.178 ms/batch
+GPU profile prefill, expert unpack 463.354 ms/batch
+GPU profile prefill, expert gather 98.682 ms/batch
+GPU profile prefill, expert GEMM 1862.769 ms/batch
+GPU profile prefill, expert scatter 95.022 ms/batch
+GPU profile prefill, global KV staging 3.644 ms/batch
+GPU profile prefill, global packed-half attention 83.040 ms/batch
+GPU profile prefill, global partial merge 2.803 ms/batch
+
+Expert group cap 8, routed rows per GEMM 1024
+
+Unprofiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 3 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.365 s 454.56 tokens/s
+prefill-window [1984,3968) 1984 tokens 4.933 s 402.23 tokens/s
+prefill [0,3968) 3968 tokens 9.297 s 426.80 tokens/s
+
+Profiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 3 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.409 s 450.04 tokens/s
+GPU profile prefill [0,1984) ms other=269.272 qkvr=631.849 sliding-attention=397.401 global-attention=261.909 attention-output=280.272 router=45.747 experts=2517.404 expert-unpack=494.316 expert-gather=77.323 expert-gemm=1838.539 expert-scatter=69.933 global-kv-stage=0.000 global-read=246.765 global-merge=2.146 expert-rows=1523712/1609568
+prefill-window [1984,3968) 1984 tokens 4.976 s 398.70 tokens/s
+GPU profile prefill [1984,3968) ms other=265.392 qkvr=401.089 sliding-attention=438.326 global-attention=1012.189 attention-output=280.578 router=46.856 experts=2527.322 expert-unpack=496.743 expert-gather=77.778 expert-gemm=1845.778 expert-scatter=70.356 global-kv-stage=0.000 global-read=993.612 global-merge=3.534 expert-rows=1523712/1609040
+prefill [0,3968) 3968 tokens 9.385 s 422.81 tokens/s
+GPU profile prefill, other 267.332 ms/batch
+GPU profile prefill, QKVR projections/norms 516.469 ms/batch
+GPU profile prefill, sliding attention scores 417.863 ms/batch
+GPU profile prefill, global attention scores 637.049 ms/batch
+GPU profile prefill, attention gate/output 280.425 ms/batch
+GPU profile prefill, router 46.301 ms/batch
+GPU profile prefill, expert projections/activation 2522.363 ms/batch
+GPU profile prefill, expert unpack 495.529 ms/batch
+GPU profile prefill, expert gather 77.551 ms/batch
+GPU profile prefill, expert GEMM 1842.158 ms/batch
+GPU profile prefill, expert scatter 70.144 ms/batch
+GPU profile prefill, global KV staging 0.000 ms/batch
+GPU profile prefill, global packed-half attention 620.188 ms/batch
+GPU profile prefill, global partial merge 2.840 ms/batch
+
+Expert group cap 4, routed rows per GEMM 512
+
+Unprofiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.106 s 483.22 tokens/s
+prefill-window [1984,3968) 1984 tokens 4.029 s 492.38 tokens/s
+prefill [0,3968) 3968 tokens 8.135 s 487.76 tokens/s
+
+Profiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.175 s 475.20 tokens/s
+GPU profile prefill [0,1984) ms other=268.509 qkvr=634.628 sliding-attention=400.278 global-attention=63.393 attention-output=279.639 router=45.867 experts=2476.427 expert-unpack=461.218 expert-gather=84.526 expert-gemm=1821.673 expert-scatter=79.575 global-kv-stage=2.340 global-read=45.947 global-merge=2.063 expert-rows=1523712/1604160
+prefill-window [1984,3968) 1984 tokens 4.086 s 485.57 tokens/s
+GPU profile prefill [1984,3968) ms other=263.760 qkvr=400.208 sliding-attention=438.080 global-attention=143.495 attention-output=280.265 router=45.790 experts=2508.129 expert-unpack=464.320 expert-gather=84.712 expert-gemm=1850.032 expert-scatter=79.621 global-kv-stage=4.967 global-read=120.084 global-merge=3.489 expert-rows=1523712/1606496
+prefill [0,3968) 3968 tokens 8.261 s 480.33 tokens/s
+GPU profile prefill, other 266.135 ms/batch
+GPU profile prefill, QKVR projections/norms 517.418 ms/batch
+GPU profile prefill, sliding attention scores 419.179 ms/batch
+GPU profile prefill, global attention scores 103.444 ms/batch
+GPU profile prefill, attention gate/output 279.952 ms/batch
+GPU profile prefill, router 45.829 ms/batch
+GPU profile prefill, expert projections/activation 2492.278 ms/batch
+GPU profile prefill, expert unpack 462.769 ms/batch
+GPU profile prefill, expert gather 84.619 ms/batch
+GPU profile prefill, expert GEMM 1835.853 ms/batch
+GPU profile prefill, expert scatter 79.598 ms/batch
+GPU profile prefill, global KV staging 3.653 ms/batch
+GPU profile prefill, global packed-half attention 83.016 ms/batch
+GPU profile prefill, global partial merge 2.776 ms/batch
+
+Expert group cap 4, routed rows per GEMM 1536
+
+Unprofiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 119 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.074 s 487.04 tokens/s
+prefill-window [1984,3968) 1984 tokens 3.991 s 497.17 tokens/s
+prefill [0,3968) 3968 tokens 8.064 s 492.05 tokens/s
+
+Profiled
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 119 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+prefill-window [0,1984) 1984 tokens 4.123 s 481.24 tokens/s
+GPU profile prefill [0,1984) ms other=267.878 qkvr=630.266 sliding-attention=395.921 global-attention=63.444 attention-output=279.204 router=45.932 experts=2434.101 expert-unpack=462.369 expert-gather=80.930 expert-gemm=1785.521 expert-scatter=75.931 global-kv-stage=2.335 global-read=46.051 global-merge=2.058 expert-rows=1523712/1597408
+prefill-window [1984,3968) 1984 tokens 4.041 s 490.96 tokens/s
+GPU profile prefill [1984,3968) ms other=263.522 qkvr=400.772 sliding-attention=438.332 global-attention=143.547 attention-output=280.075 router=46.093 experts=2462.989 expert-unpack=465.669 expert-gather=81.026 expert-gemm=1810.915 expert-scatter=75.925 global-kv-stage=4.962 global-read=120.081 global-merge=3.544 expert-rows=1523712/1598752
+prefill [0,3968) 3968 tokens 8.164 s 486.05 tokens/s
+GPU profile prefill, other 265.700 ms/batch
+GPU profile prefill, QKVR projections/norms 515.519 ms/batch
+GPU profile prefill, sliding attention scores 417.126 ms/batch
+GPU profile prefill, global attention scores 103.495 ms/batch
+GPU profile prefill, attention gate/output 279.640 ms/batch
+GPU profile prefill, router 46.012 ms/batch
+GPU profile prefill, expert projections/activation 2448.545 ms/batch
+GPU profile prefill, expert unpack 464.019 ms/batch
+GPU profile prefill, expert gather 80.978 ms/batch
+GPU profile prefill, expert GEMM 1798.218 ms/batch
+GPU profile prefill, expert scatter 75.928 ms/batch
+GPU profile prefill, global KV staging 3.648 ms/batch
+GPU profile prefill, global packed-half attention 83.066 ms/batch
+GPU profile prefill, global partial merge 2.801 ms/batch

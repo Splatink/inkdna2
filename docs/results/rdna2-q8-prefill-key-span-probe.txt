@@ -1,0 +1,182 @@
+InkDNA2 ae43872 embedded HIP code object, RX 6750 XT, HIP 7.15.
+Both sides used sixteen queries per workgroup and their own read/merge shape.
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 1024
+prior   251, batch  71, split cache, spans 1024/1024
+trial 1: baseline 0.150 ms, candidate 0.112 ms, different 0/218112, max delta 0
+trial 2: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.101 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/1024
+trial 1: baseline 0.187 ms, candidate 0.184 ms, different 0/27648, max delta 0
+trial 2: baseline 0.183 ms, candidate 0.184 ms, different 0/27648, max delta 0
+trial 3: baseline 0.183 ms, candidate 0.183 ms, different 0/27648, max delta 0
+prior  1919, batch 128, resident cache, spans 1024/1024
+trial 1: baseline 0.706 ms, candidate 0.704 ms, different 0/393216, max delta 0
+trial 2: baseline 0.707 ms, candidate 0.704 ms, different 0/393216, max delta 0
+trial 3: baseline 0.701 ms, candidate 0.704 ms, different 0/393216, max delta 0
+prior 16256, batch 128, split cache, spans 1024/1024
+trial 1: baseline 4.968 ms, candidate 4.974 ms, different 0/393216, max delta 0
+trial 2: baseline 4.958 ms, candidate 4.959 ms, different 0/393216, max delta 0
+trial 3: baseline 4.960 ms, candidate 4.971 ms, different 0/393216, max delta 0
+prior 32768, batch 128, resident cache, spans 1024/1024
+trial 1: baseline 9.933 ms, candidate 9.938 ms, different 0/393216, max delta 0
+trial 2: baseline 9.947 ms, candidate 9.929 ms, different 0/393216, max delta 0
+trial 3: baseline 9.993 ms, candidate 10.012 ms, different 0/393216, max delta 0
+prior 65408, batch 128, resident cache, spans 1024/1024
+trial 1: baseline 19.730 ms, candidate 19.758 ms, different 0/393216, max delta 0
+trial 2: baseline 19.724 ms, candidate 19.665 ms, different 0/393216, max delta 0
+trial 3: baseline 19.655 ms, candidate 19.723 ms, different 0/393216, max delta 0
+prior 65408, batch 128, split cache, spans 1024/1024
+trial 1: baseline 19.689 ms, candidate 19.677 ms, different 0/393216, max delta 0
+trial 2: baseline 19.672 ms, candidate 19.627 ms, different 0/393216, max delta 0
+trial 3: baseline 19.657 ms, candidate 19.608 ms, different 0/393216, max delta 0
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 512
+prior   251, batch  71, split cache, spans 1024/512
+trial 1: baseline 0.147 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 2: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/512
+trial 1: baseline 0.189 ms, candidate 0.103 ms, different 27485/27648, max delta 6.76065683e-05
+trial 2: baseline 0.184 ms, candidate 0.104 ms, different 27485/27648, max delta 6.76065683e-05
+trial 3: baseline 0.184 ms, candidate 0.104 ms, different 27485/27648, max delta 6.76065683e-05
+prior  1919, batch 128, resident cache, spans 1024/512
+trial 1: baseline 0.709 ms, candidate 0.704 ms, different 393028/393216, max delta 5.4821372e-05
+trial 2: baseline 0.704 ms, candidate 0.703 ms, different 393028/393216, max delta 5.4821372e-05
+trial 3: baseline 0.706 ms, candidate 0.706 ms, different 393028/393216, max delta 5.4821372e-05
+prior 16256, batch 128, split cache, spans 1024/512
+trial 1: baseline 4.973 ms, candidate 5.101 ms, different 393152/393216, max delta 1.50129199e-05
+trial 2: baseline 4.977 ms, candidate 5.071 ms, different 393152/393216, max delta 1.50129199e-05
+trial 3: baseline 4.958 ms, candidate 5.095 ms, different 393152/393216, max delta 1.50129199e-05
+prior 32768, batch 128, resident cache, spans 1024/512
+trial 1: baseline 10.006 ms, candidate 10.082 ms, different 393133/393216, max delta 1.01216137e-05
+trial 2: baseline 10.043 ms, candidate 9.962 ms, different 393133/393216, max delta 1.01216137e-05
+trial 3: baseline 9.999 ms, candidate 10.052 ms, different 393133/393216, max delta 1.01216137e-05
+prior 65408, batch 128, resident cache, spans 1024/512
+trial 1: baseline 19.679 ms, candidate 20.125 ms, different 393097/393216, max delta 6.54533505e-06
+trial 2: baseline 19.718 ms, candidate 20.132 ms, different 393097/393216, max delta 6.54533505e-06
+trial 3: baseline 19.670 ms, candidate 20.124 ms, different 393097/393216, max delta 6.54533505e-06
+prior 65408, batch 128, split cache, spans 1024/512
+trial 1: baseline 19.656 ms, candidate 20.115 ms, different 393097/393216, max delta 6.54533505e-06
+trial 2: baseline 19.670 ms, candidate 20.081 ms, different 393097/393216, max delta 6.54533505e-06
+trial 3: baseline 19.649 ms, candidate 20.102 ms, different 393097/393216, max delta 6.54533505e-06
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 768
+prior   251, batch  71, split cache, spans 1024/768
+trial 1: baseline 0.147 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 2: baseline 0.102 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/768
+trial 1: baseline 0.187 ms, candidate 0.139 ms, different 27539/27648, max delta 6.33150339e-05
+trial 2: baseline 0.181 ms, candidate 0.139 ms, different 27539/27648, max delta 6.33150339e-05
+trial 3: baseline 0.181 ms, candidate 0.139 ms, different 27539/27648, max delta 6.33150339e-05
+prior  1919, batch 128, resident cache, spans 1024/768
+trial 1: baseline 0.706 ms, candidate 0.699 ms, different 393120/393216, max delta 7.08717853e-05
+trial 2: baseline 0.704 ms, candidate 0.689 ms, different 393120/393216, max delta 7.08717853e-05
+trial 3: baseline 0.703 ms, candidate 0.689 ms, different 393120/393216, max delta 7.08717853e-05
+prior 16256, batch 128, split cache, spans 1024/768
+trial 1: baseline 4.980 ms, candidate 4.944 ms, different 393124/393216, max delta 1.49946427e-05
+trial 2: baseline 4.963 ms, candidate 4.946 ms, different 393124/393216, max delta 1.49946427e-05
+trial 3: baseline 4.975 ms, candidate 4.939 ms, different 393124/393216, max delta 1.49946427e-05
+prior 32768, batch 128, resident cache, spans 1024/768
+trial 1: baseline 9.992 ms, candidate 10.168 ms, different 393145/393216, max delta 1.14971772e-05
+trial 2: baseline 10.028 ms, candidate 10.130 ms, different 393145/393216, max delta 1.14971772e-05
+trial 3: baseline 9.985 ms, candidate 10.234 ms, different 393145/393216, max delta 1.14971772e-05
+prior 65408, batch 128, resident cache, spans 1024/768
+trial 1: baseline 19.845 ms, candidate 19.789 ms, different 393146/393216, max delta 7.20494427e-06
+trial 2: baseline 19.739 ms, candidate 19.761 ms, different 393146/393216, max delta 7.20494427e-06
+trial 3: baseline 19.685 ms, candidate 19.783 ms, different 393146/393216, max delta 7.20494427e-06
+prior 65408, batch 128, split cache, spans 1024/768
+trial 1: baseline 19.824 ms, candidate 19.819 ms, different 393146/393216, max delta 7.20494427e-06
+trial 2: baseline 19.724 ms, candidate 19.780 ms, different 393146/393216, max delta 7.20494427e-06
+trial 3: baseline 19.753 ms, candidate 19.810 ms, different 393146/393216, max delta 7.20494427e-06
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 1280
+prior   251, batch  71, split cache, spans 1024/1280
+trial 1: baseline 0.147 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 2: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/1280
+trial 1: baseline 0.189 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+trial 2: baseline 0.184 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+trial 3: baseline 0.184 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+prior  1919, batch 128, resident cache, spans 1024/1280
+trial 1: baseline 0.708 ms, candidate 0.683 ms, different 392933/393216, max delta 6.97150826e-05
+trial 2: baseline 0.702 ms, candidate 0.697 ms, different 392933/393216, max delta 6.97150826e-05
+trial 3: baseline 0.704 ms, candidate 0.675 ms, different 392933/393216, max delta 6.97150826e-05
+prior 16256, batch 128, split cache, spans 1024/1280
+trial 1: baseline 4.979 ms, candidate 4.917 ms, different 393153/393216, max delta 1.64362136e-05
+trial 2: baseline 4.976 ms, candidate 4.918 ms, different 393153/393216, max delta 1.64362136e-05
+trial 3: baseline 4.964 ms, candidate 4.922 ms, different 393153/393216, max delta 1.64362136e-05
+prior 32768, batch 128, resident cache, spans 1024/1280
+trial 1: baseline 10.005 ms, candidate 9.918 ms, different 393152/393216, max delta 1.16898736e-05
+trial 2: baseline 9.978 ms, candidate 9.960 ms, different 393152/393216, max delta 1.16898736e-05
+trial 3: baseline 9.999 ms, candidate 9.978 ms, different 393152/393216, max delta 1.16898736e-05
+prior 65408, batch 128, resident cache, spans 1024/1280
+trial 1: baseline 20.078 ms, candidate 19.856 ms, different 393155/393216, max delta 8.15652311e-06
+trial 2: baseline 19.697 ms, candidate 19.811 ms, different 393155/393216, max delta 8.15652311e-06
+trial 3: baseline 19.693 ms, candidate 19.830 ms, different 393155/393216, max delta 8.15652311e-06
+prior 65408, batch 128, split cache, spans 1024/1280
+trial 1: baseline 19.674 ms, candidate 19.836 ms, different 393155/393216, max delta 8.15652311e-06
+trial 2: baseline 19.678 ms, candidate 19.804 ms, different 393155/393216, max delta 8.15652311e-06
+trial 3: baseline 19.659 ms, candidate 19.818 ms, different 393155/393216, max delta 8.15652311e-06
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 1536
+prior   251, batch  71, split cache, spans 1024/1536
+trial 1: baseline 0.147 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 2: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/1536
+trial 1: baseline 0.190 ms, candidate 0.191 ms, different 11961/27648, max delta 5.1856041e-06
+trial 2: baseline 0.184 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+trial 3: baseline 0.184 ms, candidate 0.191 ms, different 11961/27648, max delta 5.1856041e-06
+prior  1919, batch 128, resident cache, spans 1024/1536
+trial 1: baseline 0.709 ms, candidate 0.685 ms, different 392987/393216, max delta 7.00391829e-05
+trial 2: baseline 0.703 ms, candidate 0.680 ms, different 392987/393216, max delta 7.00391829e-05
+trial 3: baseline 0.707 ms, candidate 0.681 ms, different 392987/393216, max delta 7.00391829e-05
+prior 16256, batch 128, split cache, spans 1024/1536
+trial 1: baseline 4.976 ms, candidate 4.935 ms, different 393136/393216, max delta 1.51852146e-05
+trial 2: baseline 4.957 ms, candidate 4.930 ms, different 393136/393216, max delta 1.51852146e-05
+trial 3: baseline 4.977 ms, candidate 4.951 ms, different 393136/393216, max delta 1.51852146e-05
+prior 32768, batch 128, resident cache, spans 1024/1536
+trial 1: baseline 9.985 ms, candidate 9.864 ms, different 393149/393216, max delta 1.07735395e-05
+trial 2: baseline 10.005 ms, candidate 9.837 ms, different 393149/393216, max delta 1.07735395e-05
+trial 3: baseline 9.994 ms, candidate 9.900 ms, different 393149/393216, max delta 1.07735395e-05
+prior 65408, batch 128, resident cache, spans 1024/1536
+trial 1: baseline 19.980 ms, candidate 19.783 ms, different 393153/393216, max delta 7.86944292e-06
+trial 2: baseline 19.687 ms, candidate 19.763 ms, different 393153/393216, max delta 7.86944292e-06
+trial 3: baseline 19.666 ms, candidate 19.781 ms, different 393153/393216, max delta 7.86944292e-06
+prior 65408, batch 128, split cache, spans 1024/1536
+trial 1: baseline 19.670 ms, candidate 19.790 ms, different 393153/393216, max delta 7.86944292e-06
+trial 2: baseline 19.699 ms, candidate 19.784 ms, different 393153/393216, max delta 7.86944292e-06
+trial 3: baseline 19.662 ms, candidate 19.798 ms, different 393153/393216, max delta 7.86944292e-06
+
+$ "$work/bench-q8-prefill" build/kernels.co build/kernels.co --same-tile 2048
+prior   251, batch  71, split cache, spans 1024/2048
+trial 1: baseline 0.149 ms, candidate 0.103 ms, different 0/218112, max delta 0
+trial 2: baseline 0.101 ms, candidate 0.102 ms, different 0/218112, max delta 0
+trial 3: baseline 0.102 ms, candidate 0.102 ms, different 0/218112, max delta 0
+prior  1019, batch   9, resident cache, spans 1024/2048
+trial 1: baseline 0.188 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+trial 2: baseline 0.184 ms, candidate 0.190 ms, different 11961/27648, max delta 5.1856041e-06
+trial 3: baseline 0.184 ms, candidate 0.189 ms, different 11961/27648, max delta 5.1856041e-06
+prior  1919, batch 128, resident cache, spans 1024/2048
+trial 1: baseline 0.703 ms, candidate 0.790 ms, different 390195/393216, max delta 5.86137176e-05
+trial 2: baseline 0.703 ms, candidate 0.789 ms, different 390195/393216, max delta 5.86137176e-05
+trial 3: baseline 0.722 ms, candidate 0.790 ms, different 390195/393216, max delta 5.86137176e-05
+prior 16256, batch 128, split cache, spans 1024/2048
+trial 1: baseline 4.968 ms, candidate 4.960 ms, different 393131/393216, max delta 1.40070915e-05
+trial 2: baseline 4.962 ms, candidate 4.964 ms, different 393131/393216, max delta 1.40070915e-05
+trial 3: baseline 5.022 ms, candidate 4.944 ms, different 393131/393216, max delta 1.40070915e-05
+prior 32768, batch 128, resident cache, spans 1024/2048
+trial 1: baseline 10.011 ms, candidate 9.935 ms, different 393132/393216, max delta 1.02664344e-05
+trial 2: baseline 9.978 ms, candidate 9.945 ms, different 393132/393216, max delta 1.02664344e-05
+trial 3: baseline 10.009 ms, candidate 9.945 ms, different 393132/393216, max delta 1.02664344e-05
+prior 65408, batch 128, resident cache, spans 1024/2048
+trial 1: baseline 19.942 ms, candidate 19.740 ms, different 393133/393216, max delta 6.88619912e-06
+trial 2: baseline 19.695 ms, candidate 19.723 ms, different 393133/393216, max delta 6.88619912e-06
+trial 3: baseline 19.674 ms, candidate 19.750 ms, different 393133/393216, max delta 6.88619912e-06
+prior 65408, batch 128, split cache, spans 1024/2048
+trial 1: baseline 19.654 ms, candidate 19.733 ms, different 393133/393216, max delta 6.88619912e-06
+trial 2: baseline 19.670 ms, candidate 19.691 ms, different 393133/393216, max delta 6.88619912e-06
+trial 3: baseline 19.664 ms, candidate 19.713 ms, different 393133/393216, max delta 6.88619912e-06

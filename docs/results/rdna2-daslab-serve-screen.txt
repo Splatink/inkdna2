@@ -1,0 +1,270 @@
+InkDNA2 ae43872, RX 6750 XT, HIP 7.15, INK_ROCBLAS=1, default DASLab IQ3_S.
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 83 MiB
+Q8_0 full-attention cache per visit 25195 device tokens, 40341 mapped host tokens
+Serve context 65536, batch 1024, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=2048 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=25195 host=40341 reload=0.000000 s
+Serve benchmark prefill-window [0,1024) 2.801964 s 365.46 t/s
+Serve benchmark prefill-window [1024,2048) 2.596351 s 394.40 t/s
+Serve benchmark decode-window [2048,2080) 1.188649 s 26.92 t/s
+Serve benchmark decode-window [2080,2112) 1.185359 s 27.00 t/s
+Serve benchmark decode-window [2112,2144) 1.185368 s 27.00 t/s
+Serve benchmark decode-window [2144,2175) 1.158214 s 26.77 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=5.398314 s first-token=5.398649 s decode=4.717589 s migration=0.000000 s device=25195 host=40341
+Serve benchmark request=2 prompt=2048 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=25195 host=40341 reload=0.000000 s
+Serve benchmark prefill-window [0,1024) 2.501598 s 409.34 t/s
+Serve benchmark prefill-window [1024,2048) 2.602600 s 393.45 t/s
+Serve benchmark decode-window [2048,2080) 1.184940 s 27.01 t/s
+Serve benchmark decode-window [2080,2112) 1.183315 s 27.04 t/s
+Serve benchmark decode-window [2112,2144) 1.183202 s 27.05 t/s
+Serve benchmark decode-window [2144,2175) 1.147882 s 27.01 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=5.104198 s first-token=5.104547 s decode=4.699338 s migration=0.000000 s device=25195 host=40341
+Serve benchmark request=3 prompt=16384 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=25195 host=40341 reload=0.000000 s
+Serve benchmark prefill-window [0,1024) 2.504851 s 408.81 t/s
+Serve benchmark prefill-window [1024,2048) 2.598498 s 394.07 t/s
+Serve benchmark prefill-window [2048,3072) 2.692617 s 380.30 t/s
+Serve benchmark prefill-window [3072,4096) 2.683730 s 381.56 t/s
+Serve benchmark prefill-window [4096,5120) 2.667667 s 383.86 t/s
+Serve benchmark prefill-window [5120,6144) 2.684855 s 381.40 t/s
+Serve benchmark prefill-window [6144,7168) 2.784893 s 367.70 t/s
+Serve benchmark prefill-window [7168,8192) 2.814316 s 363.85 t/s
+Serve benchmark prefill-window [8192,9216) 2.799695 s 365.75 t/s
+Serve benchmark prefill-window [9216,10240) 2.803411 s 365.27 t/s
+Serve benchmark prefill-window [10240,11264) 2.820697 s 363.03 t/s
+Serve benchmark prefill-window [11264,12288) 2.842585 s 360.24 t/s
+Serve benchmark prefill-window [12288,13312) 2.868555 s 356.97 t/s
+Serve benchmark prefill-window [13312,14336) 2.870181 s 356.77 t/s
+Serve benchmark prefill-window [14336,15360) 2.919422 s 350.75 t/s
+Serve benchmark prefill-window [15360,16384) 2.972815 s 344.45 t/s
+Serve benchmark decode-window [16384,16416) 1.215118 s 26.33 t/s
+Serve benchmark decode-window [16416,16448) 1.197334 s 26.73 t/s
+Serve benchmark decode-window [16448,16480) 1.203847 s 26.58 t/s
+Serve benchmark decode-window [16480,16511) 1.169500 s 26.51 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=44.328788 s first-token=44.329868 s decode=4.785799 s migration=0.000000 s device=25195 host=40341
+Serve benchmark request=4 prompt=16384 prior=0 limit=128 batch=1024 global=Q8_0 sliding=FP32 device=25195 host=40341 reload=0.000000 s
+Serve benchmark prefill-window [0,1024) 2.505830 s 408.65 t/s
+Serve benchmark prefill-window [1024,2048) 2.589904 s 395.38 t/s
+Serve benchmark prefill-window [2048,3072) 2.647038 s 386.85 t/s
+Serve benchmark prefill-window [3072,4096) 2.650278 s 386.37 t/s
+Serve benchmark prefill-window [4096,5120) 2.645485 s 387.07 t/s
+Serve benchmark prefill-window [5120,6144) 2.659810 s 384.99 t/s
+Serve benchmark prefill-window [6144,7168) 2.741563 s 373.51 t/s
+Serve benchmark prefill-window [7168,8192) 2.798191 s 365.95 t/s
+Serve benchmark prefill-window [8192,9216) 2.795526 s 366.30 t/s
+Serve benchmark prefill-window [9216,10240) 2.803165 s 365.30 t/s
+Serve benchmark prefill-window [10240,11264) 2.816546 s 363.57 t/s
+Serve benchmark prefill-window [11264,12288) 2.838546 s 360.75 t/s
+Serve benchmark prefill-window [12288,13312) 2.863684 s 357.58 t/s
+Serve benchmark prefill-window [13312,14336) 2.868481 s 356.98 t/s
+Serve benchmark prefill-window [14336,15360) 2.919949 s 350.69 t/s
+Serve benchmark prefill-window [15360,16384) 2.963837 s 345.50 t/s
+Serve benchmark decode-window [16384,16416) 1.199023 s 26.69 t/s
+Serve benchmark decode-window [16416,16448) 1.198079 s 26.71 t/s
+Serve benchmark decode-window [16448,16480) 1.196697 s 26.74 t/s
+Serve benchmark decode-window [16480,16511) 1.166266 s 26.58 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=44.107834 s first-token=44.108912 s decode=4.760064 s migration=0.000000 s device=25195 host=40341
+
+$ python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 5.479304, "total_seconds": 10.122013, "reply_sha256": "79f97b7932c9966df2bd604031756bab35e6ac65e1bc6715f770fab487cdaf84"}
+{"trial": 2, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 5.179861, "total_seconds": 9.80961, "reply_sha256": "f92bc9d4b8ef9ccdc299e5a5085b089f3ef6dc73f71d0574fe59c5a87ac9b464"}
+{"trial": 1, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 44.416715, "total_seconds": 49.125927, "reply_sha256": "58be39965cb89c25c2f1b5556d0ea25d4779ba9ca5ce5f9089b8025cdb66fbee"}
+{"trial": 2, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 44.189961, "total_seconds": 48.879853, "reply_sha256": "441bed2e2129862ab35392c045f94bf9a1d53d780bdb193a42009a3889e189b0"}
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 1536 </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 109 MiB
+Q8_0 full-attention cache per visit 12666 device tokens, 52870 mapped host tokens
+Serve context 65536, batch 1536, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=2048 prior=0 limit=128 batch=1536 global=Q8_0 sliding=FP32 device=12666 host=52870 reload=0.000000 s
+Serve benchmark prefill-window [0,1536) 3.515788 s 436.89 t/s
+Serve benchmark prefill-window [1536,2048) 1.845521 s 277.43 t/s
+Serve benchmark decode-window [2048,2080) 1.187689 s 26.94 t/s
+Serve benchmark decode-window [2080,2112) 1.182100 s 27.07 t/s
+Serve benchmark decode-window [2112,2144) 1.183982 s 27.03 t/s
+Serve benchmark decode-window [2144,2175) 1.146338 s 27.04 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=5.361309 s first-token=5.361676 s decode=4.700109 s migration=0.000000 s device=12666 host=52870
+Serve benchmark request=2 prompt=2048 prior=0 limit=128 batch=1536 global=Q8_0 sliding=FP32 device=12666 host=52870 reload=0.000000 s
+Serve benchmark prefill-window [0,1536) 3.218463 s 477.25 t/s
+Serve benchmark prefill-window [1536,2048) 1.846020 s 277.35 t/s
+Serve benchmark decode-window [2048,2080) 1.182670 s 27.06 t/s
+Serve benchmark decode-window [2080,2112) 1.183103 s 27.05 t/s
+Serve benchmark decode-window [2112,2144) 1.182636 s 27.06 t/s
+Serve benchmark decode-window [2144,2175) 1.145419 s 27.06 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=5.064483 s first-token=5.064826 s decode=4.693829 s migration=0.000000 s device=12666 host=52870
+Serve benchmark request=3 prompt=16384 prior=0 limit=128 batch=1536 global=Q8_0 sliding=FP32 device=12666 host=52870 reload=0.000000 s
+Serve benchmark prefill-window [0,1536) 3.220853 s 476.89 t/s
+Serve benchmark prefill-window [1536,3072) 3.349430 s 458.59 t/s
+Serve benchmark prefill-window [3072,4608) 3.386934 s 453.51 t/s
+Serve benchmark prefill-window [4608,6144) 3.414155 s 449.89 t/s
+Serve benchmark prefill-window [6144,7680) 3.516874 s 436.75 t/s
+Serve benchmark prefill-window [7680,9216) 3.588514 s 428.03 t/s
+Serve benchmark prefill-window [9216,10752) 3.594766 s 427.29 t/s
+Serve benchmark prefill-window [10752,12288) 3.641842 s 421.76 t/s
+Serve benchmark prefill-window [12288,13824) 3.695014 s 415.70 t/s
+Serve benchmark prefill-window [13824,15360) 3.751472 s 409.44 t/s
+Serve benchmark prefill-window [15360,16384) 2.967148 s 345.11 t/s
+Serve benchmark decode-window [16384,16416) 1.358531 s 23.55 t/s
+Serve benchmark decode-window [16416,16448) 1.352385 s 23.66 t/s
+Serve benchmark decode-window [16448,16480) 1.352343 s 23.66 t/s
+Serve benchmark decode-window [16480,16511) 1.313833 s 23.60 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=38.127003 s first-token=38.127774 s decode=5.377092 s migration=0.000000 s device=12666 host=52870
+Serve benchmark request=4 prompt=16384 prior=0 limit=128 batch=1536 global=Q8_0 sliding=FP32 device=12666 host=52870 reload=0.000000 s
+Serve benchmark prefill-window [0,1536) 3.217425 s 477.40 t/s
+Serve benchmark prefill-window [1536,3072) 3.348127 s 458.76 t/s
+Serve benchmark prefill-window [3072,4608) 3.385066 s 453.76 t/s
+Serve benchmark prefill-window [4608,6144) 3.416026 s 449.65 t/s
+Serve benchmark prefill-window [6144,7680) 3.516377 s 436.81 t/s
+Serve benchmark prefill-window [7680,9216) 3.586207 s 428.31 t/s
+Serve benchmark prefill-window [9216,10752) 3.595650 s 427.18 t/s
+Serve benchmark prefill-window [10752,12288) 3.639468 s 422.04 t/s
+Serve benchmark prefill-window [12288,13824) 3.690181 s 416.24 t/s
+Serve benchmark prefill-window [13824,15360) 3.749436 s 409.66 t/s
+Serve benchmark prefill-window [15360,16384) 2.972241 s 344.52 t/s
+Serve benchmark decode-window [16384,16416) 1.350276 s 23.70 t/s
+Serve benchmark decode-window [16416,16448) 1.352729 s 23.66 t/s
+Serve benchmark decode-window [16448,16480) 1.353096 s 23.65 t/s
+Serve benchmark decode-window [16480,16511) 1.313112 s 23.61 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=38.116204 s first-token=38.116974 s decode=5.369214 s migration=0.000000 s device=12666 host=52870
+
+$ python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 5.441863, "total_seconds": 10.067201, "reply_sha256": "991517dea1266f3076c8ea93b6e7359864575b1c51901c44075601a1cdd05436"}
+{"trial": 2, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 5.13986, "total_seconds": 9.764505, "reply_sha256": "cd185b8052fff0d36b45dd23a12e2451b635c7ab7fb2d0a257d7da7264c3e7bf"}
+{"trial": 1, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 38.223919, "total_seconds": 43.514957, "reply_sha256": "bfcf7353e5e014425d107220a0e598dfdbf38b13193603b0c3cd730c8b006e99"}
+{"trial": 2, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 38.20723, "total_seconds": 43.496582, "reply_sha256": "42811ff86c11729a4c89208206b591b196161ae6e070934ed913de75f773f031"}
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 1984 </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 132 MiB
+Q8_0 full-attention cache per visit 1652 device tokens, 63884 mapped host tokens
+Serve context 65536, batch 1984, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=2048 prior=0 limit=128 batch=1984 global=Q8_0 sliding=FP32 device=1652 host=63884 reload=0.000000 s
+Serve benchmark prefill-window [0,1984) 4.112015 s 482.49 t/s
+Serve benchmark prefill-window [1984,2048) 0.907164 s 70.55 t/s
+Serve benchmark decode-window [2048,2080) 1.197590 s 26.72 t/s
+Serve benchmark decode-window [2080,2112) 1.190851 s 26.87 t/s
+Serve benchmark decode-window [2112,2144) 1.190186 s 26.89 t/s
+Serve benchmark decode-window [2144,2175) 1.154941 s 26.84 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=5.019179 s first-token=5.019551 s decode=4.733567 s migration=0.000000 s device=1652 host=63884
+Serve benchmark request=2 prompt=2048 prior=0 limit=128 batch=1984 global=Q8_0 sliding=FP32 device=1652 host=63884 reload=0.000000 s
+Serve benchmark prefill-window [0,1984) 3.808830 s 520.89 t/s
+Serve benchmark prefill-window [1984,2048) 0.907511 s 70.52 t/s
+Serve benchmark decode-window [2048,2080) 1.190778 s 26.87 t/s
+Serve benchmark decode-window [2080,2112) 1.190543 s 26.88 t/s
+Serve benchmark decode-window [2112,2144) 1.192906 s 26.83 t/s
+Serve benchmark decode-window [2144,2175) 1.154036 s 26.86 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=4.716341 s first-token=4.716646 s decode=4.728263 s migration=0.000000 s device=1652 host=63884
+Serve benchmark request=3 prompt=16384 prior=0 limit=128 batch=1984 global=Q8_0 sliding=FP32 device=1652 host=63884 reload=0.000000 s
+Serve benchmark prefill-window [0,1984) 3.808791 s 520.90 t/s
+Serve benchmark prefill-window [1984,3968) 4.012783 s 494.42 t/s
+Serve benchmark prefill-window [3968,5952) 4.062306 s 488.39 t/s
+Serve benchmark prefill-window [5952,7936) 4.192726 s 473.20 t/s
+Serve benchmark prefill-window [7936,9920) 4.263396 s 465.36 t/s
+Serve benchmark prefill-window [9920,11904) 4.350456 s 456.04 t/s
+Serve benchmark prefill-window [11904,13888) 4.403764 s 450.52 t/s
+Serve benchmark prefill-window [13888,15872) 4.519377 s 439.00 t/s
+Serve benchmark prefill-window [15872,16384) 2.083753 s 245.71 t/s
+Serve benchmark decode-window [16384,16416) 2.184279 s 14.65 t/s
+Serve benchmark decode-window [16416,16448) 2.181854 s 14.67 t/s
+Serve benchmark decode-window [16448,16480) 2.190017 s 14.61 t/s
+Serve benchmark decode-window [16480,16511) 2.127660 s 14.57 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=35.697351 s first-token=35.698022 s decode=8.683810 s migration=0.000000 s device=1652 host=63884
+Serve benchmark request=4 prompt=16384 prior=0 limit=128 batch=1984 global=Q8_0 sliding=FP32 device=1652 host=63884 reload=0.000000 s
+Serve benchmark prefill-window [0,1984) 3.806776 s 521.18 t/s
+Serve benchmark prefill-window [1984,3968) 4.011624 s 494.56 t/s
+Serve benchmark prefill-window [3968,5952) 4.059216 s 488.76 t/s
+Serve benchmark prefill-window [5952,7936) 4.194561 s 472.99 t/s
+Serve benchmark prefill-window [7936,9920) 4.264580 s 465.23 t/s
+Serve benchmark prefill-window [9920,11904) 4.346669 s 456.44 t/s
+Serve benchmark prefill-window [11904,13888) 4.403599 s 450.54 t/s
+Serve benchmark prefill-window [13888,15872) 4.520795 s 438.86 t/s
+Serve benchmark prefill-window [15872,16384) 2.084081 s 245.67 t/s
+Serve benchmark decode-window [16384,16416) 2.185418 s 14.64 t/s
+Serve benchmark decode-window [16416,16448) 2.182050 s 14.67 t/s
+Serve benchmark decode-window [16448,16480) 2.183734 s 14.65 t/s
+Serve benchmark decode-window [16480,16511) 2.117338 s 14.64 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=35.691901 s first-token=35.692572 s decode=8.668540 s migration=0.000000 s device=1652 host=63884
+
+$ python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 5.100629, "total_seconds": 9.75835, "reply_sha256": "f92bc9d4b8ef9ccdc299e5a5085b089f3ef6dc73f71d0574fe59c5a87ac9b464"}
+{"trial": 2, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 4.792332, "total_seconds": 9.450552, "reply_sha256": "991517dea1266f3076c8ea93b6e7359864575b1c51901c44075601a1cdd05436"}
+{"trial": 1, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 35.846021, "total_seconds": 44.39239, "reply_sha256": "070c2fa5b3e3a86f9a675f0b52a9c456932ce32676910e3a5d7311cebac4e726"}
+{"trial": 2, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 35.834791, "total_seconds": 44.372339, "reply_sha256": "95b7f50a09c0947e66cd59e60189d89808eed0d11635c453ca905f77e5aa14b6"}
+
+$ INK_BENCH_SERVE=1 ./build/inkdna serve --localhost-only --batch 2048 </dev/null
+Listening on http://127.0.0.1:3987/
+Listening on http://[::1]:3987/
+Secondary CUID not available: AMDCUID support not enabled.
+GPU AMD Radeon RX 6750 XT (gfx1030)
+Weights 10001 MiB VRAM, 0 MiB mapped host
+Prefill KV staging 135 MiB
+Q8_0 full-attention cache per visit 275 device tokens, 65261 mapped host tokens
+Serve context 65536, batch 2048, rocBLAS with transposed, compact experts prefill, packed-half global attention, Q8_0 decode span 384
+InkDNA API ready (inkling-2-mini)
+Serve benchmark request=1 prompt=2048 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=275 host=65261 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 4.190763 s 488.69 t/s
+Serve benchmark decode-window [2048,2080) 1.243092 s 25.74 t/s
+Serve benchmark decode-window [2080,2112) 1.238899 s 25.83 t/s
+Serve benchmark decode-window [2112,2144) 1.247471 s 25.65 t/s
+Serve benchmark decode-window [2144,2175) 1.208064 s 25.66 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=4.190763 s first-token=4.191031 s decode=4.937527 s migration=0.000000 s device=275 host=65261
+Serve benchmark request=2 prompt=2048 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=275 host=65261 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 3.892075 s 526.20 t/s
+Serve benchmark decode-window [2048,2080) 1.237281 s 25.86 t/s
+Serve benchmark decode-window [2080,2112) 1.240651 s 25.79 t/s
+Serve benchmark decode-window [2112,2144) 1.241058 s 25.78 t/s
+Serve benchmark decode-window [2144,2175) 1.202962 s 25.77 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=3.892075 s first-token=3.892344 s decode=4.921953 s migration=0.000000 s device=275 host=65261
+Serve benchmark request=3 prompt=16384 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=275 host=65261 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 3.885183 s 527.13 t/s
+Serve benchmark prefill-window [2048,4096) 4.077530 s 502.26 t/s
+Serve benchmark prefill-window [4096,6144) 4.126364 s 496.32 t/s
+Serve benchmark prefill-window [6144,8192) 4.280078 s 478.50 t/s
+Serve benchmark prefill-window [8192,10240) 4.336650 s 472.25 t/s
+Serve benchmark prefill-window [10240,12288) 4.407743 s 464.64 t/s
+Serve benchmark prefill-window [12288,14336) 4.501807 s 454.93 t/s
+Serve benchmark prefill-window [14336,16384) 4.610907 s 444.16 t/s
+Serve benchmark decode-window [16384,16416) 2.284437 s 14.01 t/s
+Serve benchmark decode-window [16416,16448) 2.282419 s 14.02 t/s
+Serve benchmark decode-window [16448,16480) 2.288438 s 13.98 t/s
+Serve benchmark decode-window [16480,16511) 2.220383 s 13.96 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=34.226262 s first-token=34.226914 s decode=9.075676 s migration=0.000000 s device=275 host=65261
+Serve benchmark request=4 prompt=16384 prior=0 limit=128 batch=2048 global=Q8_0 sliding=FP32 device=275 host=65261 reload=0.000000 s
+Serve benchmark prefill-window [0,2048) 3.881833 s 527.59 t/s
+Serve benchmark prefill-window [2048,4096) 4.077293 s 502.29 t/s
+Serve benchmark prefill-window [4096,6144) 4.125742 s 496.40 t/s
+Serve benchmark prefill-window [6144,8192) 4.284320 s 478.02 t/s
+Serve benchmark prefill-window [8192,10240) 4.339277 s 471.97 t/s
+Serve benchmark prefill-window [10240,12288) 4.409482 s 464.45 t/s
+Serve benchmark prefill-window [12288,14336) 4.502179 s 454.89 t/s
+Serve benchmark prefill-window [14336,16384) 4.619251 s 443.36 t/s
+Serve benchmark decode-window [16384,16416) 2.278643 s 14.04 t/s
+Serve benchmark decode-window [16416,16448) 2.285447 s 14.00 t/s
+Serve benchmark decode-window [16448,16480) 2.283282 s 14.01 t/s
+Serve benchmark decode-window [16480,16511) 2.218465 s 13.97 t/s
+Serve benchmark result=length generated=128 decode-steps=127 prefill=34.239377 s first-token=34.240012 s decode=9.065837 s migration=0.000000 s device=275 host=65261
+
+$ python3 tests/bench-serve.py --prompt-tokens 2048 16384 --generate 128 --repeat 2
+{"trial": 1, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 4.274811, "total_seconds": 9.134271, "reply_sha256": "0613183622d92331fd2a97b28186573e49e9704c311e7e586a9300f167f097c2"}
+{"trial": 2, "prompt_tokens": 2048, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 3.970845, "total_seconds": 8.819898, "reply_sha256": "991517dea1266f3076c8ea93b6e7359864575b1c51901c44075601a1cdd05436"}
+{"trial": 1, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 34.381231, "total_seconds": 43.31297, "reply_sha256": "44866a7dfc09c49737f56f07d0c87df1fd0264cff20a36a70ba6519dc22b619c"}
+{"trial": 2, "prompt_tokens": 16384, "prior_context": 0, "requested_tokens": 128, "output_tokens": 128, "stop_reason": "length", "first_content_seconds": 34.388315, "total_seconds": 43.316824, "reply_sha256": "5e3d05b87eac9716e70d1b3a389923a6dfe5b5b52a35466217777459fa8ead13"}
+
+$ python3 tests/test-api.py  # default server
+Model discovery, authentication, streaming, tool round trips, and fresh requests passed.
