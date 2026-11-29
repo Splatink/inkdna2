@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT, targeting the [DASLab GSQ-RCO IQ3_S GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF). It also supports the Unsloth UD-Q2_K_XL regression model. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. The build links AMD's HIP runtime and PCRE2.
 
-**Performance status.** With DASLab IQ3_S and global Q8_0 KV, a 65,408-token prompt and 128 generated tokens averaged 240.68 prompt tokens/s and 26.28 generated tokens/s; the slowest windows were 147.74 and 26.26 tokens/s respectively. The sustained prefill target of 500 tokens/s remains unmet. See [benchmark results and methodology](docs/benchmarks.md) and the [session handoff](HANDOFF.md).
+**Performance status.** On DASLab IQ3_S, the native packed-half prefill path averaged 312.32 prompt tokens/s across a 65,408-token prompt starting from empty context. It averaged 24.30 tokens/s over 128 greedy decode steps. The slowest windows were 243.42 prompt and 22.96 decode tokens/s. A separate rocBLAS prefill run with the same workload sustained 26.26 tokens/s or better across all decode windows. Both runs used batch 2,048 with global Q8_0 and sliding FP32 KV. The sustained prefill target is 500 tokens/s. [Benchmark results](docs/benchmarks.md#native-packed-half-flash-at-64k) · [Session handoff](HANDOFF.md)
 
 ## Run
 

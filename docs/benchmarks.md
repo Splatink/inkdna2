@@ -410,3 +410,49 @@ FP32 trial, `INK_Q8_ATTN_F16=1` for half-input BLAS, or
 [FP32 log](results/rdna2-daslab-q8-fp32-attention-16k.txt) ·
 [FP16 BLAS log](results/rdna2-daslab-q8-f16-attention-16k.txt) ·
 [Native flash log](results/rdna2-daslab-q8-native-half-flash-16k.txt)
+
+### Native packed-half flash at 64K
+
+The updated wave32 kernel loads the K and V tiles together and
+shares each fragment across the three queries handled by a wave.
+Each key pair's softmax probabilities are packed once for the value
+product. The benchmark keeps global Q8_0 KV, FP32 sliding KV, and
+FP32 accumulators. It starts from empty context and uses 65,408
+`LICENSE` prompt tokens, batch 2,048, and 128 ordinary greedy decode
+steps. The previous native kernel is available at `e2fa0e3`.
+
+| Configuration | Mean prefill | Slowest prefill window | Mean decode | Slowest decode window |
+| --- | ---: | ---: | ---: | ---: |
+| Prior native kernel | 284.42 t/s | 212.80 t/s | 24.90 t/s | 24.79 t/s |
+| Shared K and V tiles | 312.32 t/s | 243.42 t/s | 24.30 t/s | 22.96 t/s |
+
+Each configuration ran once and reached 65,536 positions. Both
+kept 10,001 MiB of weights in VRAM. During prefill, each global
+visit had 275 device positions and 65,261 mapped host positions,
+with a shared 135 MiB staging allocation. The global cache moved
+to VRAM before decode. The updated kernel raised mean prefill by
+9.8% and the slowest window by 14.4%. Both runs fell short of the
+sustained throughput targets. The kernel runs only during
+prefill. The shared-expansion FP32 rocBLAS run above still provides
+the measured configuration that passes the sustained decode target.
+[Prior native run](results/rdna2-daslab-q8-native-half-flash-64k.txt) ·
+[Shared-tiles run](results/rdna2-daslab-q8-shared-tiles-64k.txt)
+
+The two builds produced bit-identical prompt logits and matching
+text for eight greedy tokens on DASLab. The raw prompt was 50
+newline-terminated copies of the multilingual prompt in
+`tests/verify-inference.sh` (1,200 tokens). The run used empty
+initial context, 4,096 capacity, batch 512, global Q8_0 and sliding
+FP32 KV, the same three environment settings as below, and native
+projections. A separate synthetic check matched attention output
+bit for bit at up to 65,408 prior positions and 128 queries.
+
+```sh
+INK_ROCBLAS=1 ./build.sh
+INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
+  ./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --q8-kv --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
+  --prompt-tokens 65408 --batch 2048 --report-every 2048 \
+  --decode-report-every 32 -n 128 > /tmp/inkdna2-flash-64k.log 2>&1
+./tests/check-bench.py /tmp/inkdna2-flash-64k.log
+```

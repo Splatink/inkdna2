@@ -151,19 +151,30 @@ other GPU workloads running.
 
 ## Session checkpoint
 
-The verified DASLab 64K configuration uses `INK_Q8_EXPAND_ONCE=1`,
-`INK_Q8_DECODE_TILE=1`, and `INK_Q8_DECODE_SPAN=384` with
+The DASLab 64K configuration that passed the decode gate uses
+`INK_Q8_EXPAND_ONCE=1`, `INK_Q8_DECODE_TILE=1`, and `INK_Q8_DECODE_SPAN=384` with
 `--q8-kv --adaptive-kv --blas-prefill`. It reached 65,536 positions,
 averaged 240.68 prompt and 26.28 decode tokens/s, and passed the
 25-token/s decode window gate. The minimum prefill window was
 147.74 tokens/s. [Full run](docs/results/rdna2-daslab-q8-span384-64k.txt)
 
-The 64K half-input rocBLAS run was stopped at session wrap-up.
-Its [partial log](docs/results/rdna2-daslab-q8-f16-attention-64k-partial.txt)
-contains completed prefill windows only. The queued native half-flash
-64K run was canceled before it started. Reproduce either using the
-16K command in [the benchmark record](docs/benchmarks.md#packed-half-global-prefill-experiments)
-with `--prompt-tokens 65408`.
+The updated native packed-half prefill path uses `INK_Q8_FLASH_F16=1`
+in place of `INK_Q8_EXPAND_ONCE=1`. With empty initial context,
+65,408 prompt tokens, batch 2,048, 128 greedy decode steps, global
+Q8_0 KV and FP32 sliding KV, it averaged 312.32 prompt and 24.30
+decode tokens/s. The slowest windows were 243.42 and 22.96 tokens/s.
+The prefill improvement over the prior native kernel was 9.8% on
+one full run per build. Both sustained targets remain open on
+this path. A 1,200-token DASLab parity check matched prompt logits
+bit for bit and matched the text from eight greedy tokens.
+[64K command and benchmark record](docs/benchmarks.md#native-packed-half-flash-at-64k)
+
+Profile the updated native path with `INK_PROFILE=1` to compare
+late-window global attention and expert time. Use fixed continuation
+IDs to align the workload in a repeat decode comparison.
+The 64K half-input rocBLAS trial has a
+[partial log](docs/results/rdna2-daslab-q8-f16-attention-64k-partial.txt)
+of completed prefill windows.
 
 The `experiment/packed-half-experts` branch saves the tighter loop
 scratch bound and opt-in `INK_EXPERT_PACKED_HALF=1` expert tile.

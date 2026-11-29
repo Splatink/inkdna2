@@ -904,9 +904,12 @@ extern "C" __global__ void attention_prefill_q8_half(
     int lower = split * split_span;
     int upper = min(start + min(batch, token0 + query_tile), lower + split_span);
     int query0 = kv_head * group_size;
-    __shared__ uint32_t tile[pairs * (key_tile + 1)];
+    // Each wave reuses the same key and value fragments for three queries.
+    // Keep both tiles live so one barrier publishes the expanded rows.
+    __shared__ uint32_t keys[pairs][key_tile + 1];
+    __shared__ uint32_t values[key_tile / 2][head_dim];
     __shared__ uint32_t query[queries][pairs];
-    __shared__ float probability[queries][key_tile];
+    __shared__ uint32_t probability[queries][key_tile / 2];
 
     for (int i = threadIdx.x; i < queries * pairs; i += query_tile * wave) {
         int slot = i / pairs, pair = i % pairs;
@@ -930,10 +933,26 @@ extern "C" __global__ void attention_prefill_q8_half(
         for (int i = threadIdx.x; i < key_tile * pairs; i += query_tile * wave) {
             int key = base + i / pairs, pair = i % pairs;
             const void *row = cache_row(cache, min(key, upper - 1), kv_head);
-            tile[pair * (key_tile + 1) + i / pairs] =
+            keys[pair][i / pairs] =
                 pack_pair(cache_value(row, pair * 2, true), cache_value(row, pair * 2 + 1, true));
         }
+        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += query_tile * wave) {
+            int pair = i / head_dim, feature = i % head_dim;
+            int key = base + 2 * pair;
+            const void *a = cache_row(cache, min(key, upper - 1), kv_head);
+            const void *b = cache_row(cache, min(key + 1, upper - 1), kv_head);
+            values[pair][feature] = pack_pair(cache_value(a, head_dim + feature, true),
+                                              cache_value(b, head_dim + feature, true));
+        }
         __syncthreads();
+        float scores[group_size] = {};
+        #pragma unroll 4
+        for (int d = 0; d < pairs; ++d) {
+            uint32_t key = keys[d][lane];
+            #pragma unroll
+            for (int j = 0; j < group_size; ++j)
+                scores[j] = dot_pair(query[wave_id + j * query_tile][d], key, scores[j]);
+        }
         #pragma unroll
         for (int j = 0; j < group_size; ++j) {
             int slot = wave_id + j * query_tile;
@@ -941,11 +960,7 @@ extern "C" __global__ void attention_prefill_q8_half(
             int head = query0 + slot % group_size;
             int distance = start + token - base - lane;
             bool valid = token < batch && base + lane < upper && distance >= 0;
-            float score = 0.f;
-            #pragma unroll 8
-            for (int d = 0; d < pairs; ++d)
-                score = dot_pair(query[slot][d], tile[d * (key_tile + 1) + lane], score);
-            score *= 0.08838834764831845f;
+            float score = scores[j] * 0.08838834764831845f;
             if (valid && distance < extent) {
                 float rel_score = 0.f;
                 const float *rel = relative_query + (token * heads + head) * relative;
@@ -960,28 +975,26 @@ extern "C" __global__ void attention_prefill_q8_half(
             float p = valid ? expf(score - peak) : 0.f;
             total[j] = fmaf(total[j], carry, wave_sum(p));
             high[j] = peak;
-            probability[slot][lane] = p;
+            // The value dot consumes a pair of probabilities per key pair.
+            float even = __shfl(p, 2 * (lane % (wave / 2)), wave);
+            float odd = __shfl(p, 2 * (lane % (wave / 2)) + 1, wave);
+            if (lane < wave / 2) probability[slot][lane] = pack_pair(even, odd);
             #pragma unroll
             for (int d = 0; d < head_dim / wave; ++d) numerator[j][d] *= carry;
         }
         __syncthreads();
-        for (int i = threadIdx.x; i < key_tile / 2 * head_dim; i += query_tile * wave) {
-            int key = base + 2 * (i / head_dim);
-            int d = head_dim + i % head_dim;
-            const void *a = cache_row(cache, min(key, upper - 1), kv_head);
-            const void *b = cache_row(cache, min(key + 1, upper - 1), kv_head);
-            tile[i] = pack_pair(cache_value(a, d, true), cache_value(b, d, true));
-        }
-        __syncthreads();
-        #pragma unroll
-        for (int j = 0; j < group_size; ++j) {
-            int slot = wave_id + j * query_tile;
-            #pragma unroll 4
-            for (int key = 0; key < key_tile / 2; ++key) {
-                uint32_t p = pack_pair(probability[slot][2 * key], probability[slot][2 * key + 1]);
+        #pragma unroll 2
+        for (int key = 0; key < key_tile / 2; ++key) {
+            uint32_t pair_probability[group_size];
+            #pragma unroll
+            for (int j = 0; j < group_size; ++j)
+                pair_probability[j] = probability[wave_id + j * query_tile][key];
+            #pragma unroll
+            for (int d = 0; d < head_dim / wave; ++d) {
+                uint32_t value = values[key][lane + d * wave];
                 #pragma unroll
-                for (int d = 0; d < head_dim / wave; ++d)
-                    numerator[j][d] = dot_pair(p, tile[key * head_dim + lane + d * wave], numerator[j][d]);
+                for (int j = 0; j < group_size; ++j)
+                    numerator[j][d] = dot_pair(pair_probability[j], value, numerator[j][d]);
             }
         }
         __syncthreads();
