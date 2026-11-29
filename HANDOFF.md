@@ -23,20 +23,16 @@ The quant verifier requires a built original InkDNA reference checkout
 
 ## Next milestones
 
-1. **Download DASLab IQ3_S on first run.** Extend model discovery in
-   the executable so direct invocations download a
-   missing default model. Reuse the expected GGUF in
-   `~/.models` when present. When it is missing, create the directory
-   if needed and fetch the GGUF from Hugging Face. Preserve explicit
-   `--model` and `INK_MODEL` overrides. Show download progress and
-   install the file under its final name only after validation.
-   [DASLab model repository](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
-2. **Turn the interactive front end into a TUI.** Use the interactive
+**Turn the interactive front end into a TUI.** Use the interactive
    `./build/inkdna` entry point for prompt input, streamed output, and model
    download, loading, prefill, and decode status. Display prompt and
    generation tokens/s separately, plus GPU utilization, VRAM use, CPU
    utilization, and system RAM use. Keep batch and benchmark commands
    usable from scripts.
+
+First-run model setup is implemented in `inkdna`. It reuses the default
+GGUF, fetches the pinned DASLab file when missing, and verifies its
+size and SHA-256 before publication. Local overrides take precedence.
 
 ## Recorded baselines
 

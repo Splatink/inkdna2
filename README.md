@@ -6,7 +6,7 @@ An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750
 
 ## Run
 
-Install CMake 3.21 or newer, Ninja, a C23 compiler with the C23 standard headers, the HIP compiler and AMD runtime, and libpcre2 development headers. The tested host compiler is GCC 15.3. Build and start generation:
+Install CMake 3.21 or newer, Ninja, a C23 compiler with `#embed` and the C23 standard headers, the HIP compiler and AMD runtime, and development headers for PCRE2, libcurl 7.85 or newer, and OpenSSL. The tested host compiler is GCC 15.3. Build and start generation:
 
 ```sh
 ./build.sh
@@ -31,7 +31,9 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 | `64k-long` | 65,536 | 1,024 (adaptive KV for decode) |
 | `64k-fast` | 65,536 | 4,096 (adaptive KV and optional rocBLAS) |
 
-Place `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` in `~/.models`. The binary defaults to that path. For a file stored elsewhere, pass `--model PATH` or set `INK_MODEL`. Run `./build/inkdna --help` for the full CLI. Run `./build/inkdna` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
+InkDNA looks for `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` and downloads the 10.64 GiB DASLab model from Hugging Face if the file is missing. It reports progress, verifies the byte count and SHA-256, and installs the verified file atomically. An interrupted transfer starts over on the next attempt. Use `--model PATH` or `INK_MODEL` to select a local file directly. [Pinned DASLab model revision](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/fd4373458329aca8f2e34bf05249c010fc5ccd19)
+
+Run `./build/inkdna --help` for the full CLI. Run `./build/inkdna` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 

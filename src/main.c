@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "model.h"
 #include "tokenizer.h"
 #include "verify.h"
 
@@ -8,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -211,20 +211,6 @@ static Options options(int argc, char **argv) {
     return opt;
 }
 
-static char *default_model_path(void) {
-    const char *home = getenv("HOME");
-    if (!home || !*home)
-        fail("HOME is unset. Pass --model PATH or set INK_MODEL");
-    const char suffix[] = "/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf";
-    size_t length = strlen(home) + sizeof suffix;
-    char *path = allocate(length, 1);
-    snprintf(path, length, "%s%s", home, suffix);
-    struct stat info;
-    if (stat(path, &info) || !S_ISREG(info.st_mode))
-        fail("Expected a DASLab IQ3_S GGUF at %s. Pass --model PATH or set INK_MODEL", path);
-    return path;
-}
-
 static Text read_prompt(const char *path) {
     FILE *file = strcmp(path, "-") ? fopen(path, "rb") : stdin;
     if (!file)
@@ -334,7 +320,7 @@ static void report(const char *phase, int start, int count, double elapsed) {
 
 int main(int argc, char **argv) {
     Options opt = options(argc, argv);
-    char *default_path = opt.model && *opt.model ? nullptr : default_model_path();
+    char *default_path = opt.model && *opt.model ? nullptr : default_model_path(nullptr, nullptr);
     Gguf g = gguf_open(default_path ? default_path : opt.model);
     free(default_path);
     if (opt.test) {
