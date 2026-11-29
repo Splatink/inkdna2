@@ -1,0 +1,5 @@
+#include <stdalign.h>
+
+alignas(16) const unsigned char ink_kernels[] = {
+#embed "@ink_code_object@"
+};

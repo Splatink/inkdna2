@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "tokenizer.h"
+#include "verify.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -14,6 +15,7 @@
 typedef struct {
     const char *model, *kernels, *file, *prompt, *effort, *dump, *profile, *record_experts;
     const char *prompt_ids, *decode_ids;
+    const char *test;
     int context, batch, generate, bench_prompt, report, decode_report;
     unsigned seed;
     float temperature;
@@ -24,9 +26,10 @@ typedef struct {
 static void usage(FILE *out) {
     fputs(
         "InkDNA2 · Inkling 2 Mini on Radeon RX 6750 XT\n"
-        "Usage: ./run.sh [64k|64k-low-scratch|64k-long|64k-fast] -p TEXT [options]\n"
-        "       ./run.sh bench --prompt-tokens COUNT [options]\n"
-        "       ./run.sh tokenize --raw -p TEXT\n\n"
+        "Usage: inkdna [serve] [64k|64k-low-scratch|64k-long|64k-fast] [options]\n"
+        "       inkdna bench --prompt-tokens COUNT [options]\n"
+        "       inkdna tokenize --raw -p TEXT\n"
+        "       inkdna test [inference|quant] [--model PATH]\n\n"
         "  -p, --prompt TEXT       Text prompt\n"
         "  -f, --file PATH        Read prompt from file (use - for stdin)\n"
         "  -n, --generate N       Maximum generated tokens (default 256, bench 128)\n"
@@ -100,29 +103,36 @@ static Options options(int argc, char **argv) {
         .seed = (unsigned)time(nullptr)
     };
     int i = 1;
-    if (argc > 1 && !strcmp(argv[1], "64k")) {
+    if (i < argc && !strcmp(argv[i], "serve"))
         ++i;
-    } else if (argc > 1 && !strcmp(argv[1], "64k-low-scratch")) {
+    if (i < argc && !strcmp(argv[i], "64k")) {
+        ++i;
+    } else if (i < argc && !strcmp(argv[i], "64k-low-scratch")) {
         opt.batch = 128;
         ++i;
-    } else if (argc > 1 && !strcmp(argv[1], "64k-long")) {
+    } else if (i < argc && !strcmp(argv[i], "64k-long")) {
         opt.adaptive_kv = true;
         ++i;
-    } else if (argc > 1 && !strcmp(argv[1], "64k-fast")) {
+    } else if (i < argc && !strcmp(argv[i], "64k-fast")) {
         opt.adaptive_kv = true;
         opt.blas_prefill = true;
         opt.batch = 4096;
         ++i;
-    } else if (argc > 1 && !strcmp(argv[1], "bench")) {
+    } else if (i == 1 && i < argc && !strcmp(argv[i], "bench")) {
         opt.benchmark = true;
         opt.raw = true;
         opt.generate = 128;
         opt.temperature = 0;
         opt.bench_prompt = 2048;
         ++i;
-    } else if (argc > 1 && !strcmp(argv[1], "tokenize")) {
+    } else if (i == 1 && i < argc && !strcmp(argv[i], "tokenize")) {
         opt.tokenize = true;
         ++i;
+    } else if (i == 1 && i < argc && !strcmp(argv[i], "test")) {
+        opt.test = "inference";
+        ++i;
+        if (i < argc && (!strcmp(argv[i], "inference") || !strcmp(argv[i], "quant")))
+            opt.test = argv[i++];
     }
 
     for (; i < argc; ++i) {
@@ -132,7 +142,11 @@ static Options options(int argc, char **argv) {
         if (IS("--help") || IS("-h")) {
             usage(stdout);
             exit(EXIT_SUCCESS);
-        } else if (IS("--prompt") || IS("-p"))
+        } else if (IS("--model"))
+            opt.model = VALUE();
+        else if (opt.test)
+            fail("Unknown test argument %s (see --help)", a);
+        else if (IS("--prompt") || IS("-p"))
             opt.prompt = VALUE();
         else if (IS("--file") || IS("-f"))
             opt.file = VALUE();
@@ -160,8 +174,6 @@ static Options options(int argc, char **argv) {
             opt.temperature = real_number(VALUE());
         else if (IS("--effort"))
             opt.effort = effort_value(VALUE());
-        else if (IS("--model"))
-            opt.model = VALUE();
         else if (IS("--dump-logits"))
             opt.dump = VALUE();
         else if (IS("--raw"))
@@ -196,8 +208,6 @@ static Options options(int argc, char **argv) {
     if (opt.decode_ids && !strcmp(opt.decode_ids, "-") &&
         ((opt.prompt_ids && !strcmp(opt.prompt_ids, "-")) || (opt.file && !strcmp(opt.file, "-"))))
         fail("Only one token input can read stdin");
-    if (!opt.tokenize && (!opt.kernels || !*opt.kernels))
-        fail("Use ./run.sh or set INK_KERNELS");
     return opt;
 }
 
@@ -327,6 +337,14 @@ int main(int argc, char **argv) {
     char *default_path = opt.model && *opt.model ? nullptr : default_model_path();
     Gguf g = gguf_open(default_path ? default_path : opt.model);
     free(default_path);
+    if (opt.test) {
+        if (!strcmp(opt.test, "quant"))
+            verify_quant(&g, opt.kernels);
+        else
+            verify_inference(&g, opt.kernels);
+        gguf_close(&g);
+        return 0;
+    }
     Tokenizer *t = tokenizer_open(&g);
     char *interactive = nullptr;
     if (!opt.prompt && !opt.file && !opt.benchmark && isatty(fileno(stdin))) {

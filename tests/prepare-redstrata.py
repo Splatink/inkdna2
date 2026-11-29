@@ -35,7 +35,7 @@ def main():
         ["git", "-C", str(args.redstrata), "show", f"{REVISION}:src/poly/main.cpp"]
     )
     ids = subprocess.check_output(
-        [str(root / "run.sh"), "tokenize", "--model", str(args.model), "--raw", "--file", "-"],
+        [str(root / "build" / "inkdna"), "tokenize", "--model", str(args.model), "--raw", "--file", "-"],
         input=source,
     ).split()
     workloads = {

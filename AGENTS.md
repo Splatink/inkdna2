@@ -2,7 +2,7 @@
 
 Start a fresh session with [HANDOFF.md](HANDOFF.md) for the current baseline, hardware constraints, and experiments to resume.
 
-Build with CMake and Ninja via `./build.sh`. `./run.sh` starts an existing build. The CLI defaults to `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf`.
+Build with CMake and Ninja via `./build.sh`. `./build/inkdna` starts an existing build. The CLI defaults to `~/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf`.
 The target is Inkling 2 Mini on the Radeon RX 6750 XT (Navi 22, gfx1030 target). Use the DASLab IQ3_S GGUF as the regression baseline and study RedStrata on matched workloads.
 
 Implement the engine and command-line interface in C23. Build GPU kernels with HIP's AMD compiler, using C-style code and limiting compiler-specific syntax to GPU declarations, intrinsics, launches, and the C ABI boundary.

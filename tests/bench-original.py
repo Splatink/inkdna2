@@ -30,7 +30,7 @@ def main():
     if not 1 <= args.batch <= 65536:
         parser.error("batch size must be between 1 and 65536")
     tokens = list(map(int, subprocess.check_output([
-        str(root / "run.sh"), "tokenize", "--raw", "--model", str(args.model), "--file", str(args.file),
+        str(root / "build" / "inkdna"), "tokenize", "--raw", "--model", str(args.model), "--file", str(args.file),
     ], text=True).split()))
     if not tokens:
         parser.error("prompt has no tokens")

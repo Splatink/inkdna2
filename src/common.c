@@ -7,7 +7,7 @@
 void fail(const char *format, ...) {
     va_list args;
     va_start(args, format);
-    fputs("inkdna2: ", stderr);
+    fputs("inkdna: ", stderr);
     vfprintf(stderr, format, args);
     fputc('\n', stderr);
     va_end(args);

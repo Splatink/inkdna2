@@ -13,9 +13,9 @@ The [session checkpoint](#session-checkpoint) records the current 64K baseline.
 
 ```sh
 ./build.sh
-./run.sh 64k -p 'Explain how DNS caching works.'
-./tests/verify-inference.sh
-./tests/verify-quant.sh
+./build/inkdna 64k -p 'Explain how DNS caching works.'
+./build/inkdna test inference
+./build/inkdna test quant
 ```
 
 The quant verifier requires a built original InkDNA reference checkout
@@ -24,7 +24,7 @@ The quant verifier requires a built original InkDNA reference checkout
 ## Next milestones
 
 1. **Download DASLab IQ3_S on first run.** Extend model discovery in
-   the executable so direct invocation and `run.sh` both download a
+   the executable so direct invocations download a
    missing default model. Reuse the expected GGUF in
    `~/.models` when present. When it is missing, create the directory
    if needed and fetch the GGUF from Hugging Face. Preserve explicit
@@ -32,7 +32,7 @@ The quant verifier requires a built original InkDNA reference checkout
    install the file under its final name only after validation.
    [DASLab model repository](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 2. **Turn the interactive front end into a TUI.** Use the interactive
-   `./run.sh` entry point for prompt input, streamed output, and model
+   `./build/inkdna` entry point for prompt input, streamed output, and model
    download, loading, prefill, and decode status. Display prompt and
    generation tokens/s separately, plus GPU utilization, VRAM use, CPU
    utilization, and system RAM use. Keep batch and benchmark commands
@@ -131,9 +131,9 @@ greedy tokens against a compatible reference loading the exact same file.
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./tests/verify-quant.sh
-./tests/verify-inference.sh
-./run.sh -p 'Explain DNS caching.' -n 1
+./build/inkdna test quant
+./build/inkdna test inference
+./build/inkdna -p 'Explain DNS caching.' -n 1
 ```
 
 [DASLab model card](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)

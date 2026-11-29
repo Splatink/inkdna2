@@ -12,34 +12,36 @@ find_library(INK_HIP_RUNTIME amdhip64 HINTS ENV ROCM_PATH PATH_SUFFIXES lib lib6
 find_path(INK_PCRE2_INCLUDE_DIR pcre2.h REQUIRED)
 find_library(INK_PCRE2_LIBRARY pcre2-8 REQUIRED)
 
-add_executable(inkdna2
+add_executable(inkdna
     src/common.c
     src/engine.c
     src/gguf.c
     src/main.c
     src/tokenizer.c
+    src/verify.c
+    src/verify_quant.c
 )
-set_target_properties(inkdna2 PROPERTIES
+set_target_properties(inkdna PROPERTIES
     C_STANDARD 23
     C_STANDARD_REQUIRED YES
     C_EXTENSIONS NO
 )
-target_compile_definitions(inkdna2 PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
-target_compile_options(inkdna2 PRIVATE -Wall -Wextra)
-target_include_directories(inkdna2 PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}")
-target_link_libraries(inkdna2 PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" m)
+target_compile_definitions(inkdna PRIVATE _GNU_SOURCE __HIP_PLATFORM_AMD__)
+target_compile_options(inkdna PRIVATE -Wall -Wextra)
+target_include_directories(inkdna PRIVATE "${INK_HIP_INCLUDE_DIR}" "${INK_PCRE2_INCLUDE_DIR}")
+target_link_libraries(inkdna PRIVATE "${INK_HIP_RUNTIME}" "${INK_PCRE2_LIBRARY}" "${CMAKE_DL_LIBS}" m)
 
 set(ink_hip_definitions)
 if(INK_ROCBLAS)
     find_path(INK_ROCBLAS_INCLUDE_DIR rocblas/rocblas.h HINTS ENV ROCM_PATH PATH_SUFFIXES include REQUIRED)
     find_library(INK_ROCBLAS_LIBRARY rocblas HINTS ENV ROCM_PATH PATH_SUFFIXES lib lib64 REQUIRED)
-    target_compile_definitions(inkdna2 PRIVATE INK_ROCBLAS)
-    target_include_directories(inkdna2 PRIVATE "${INK_ROCBLAS_INCLUDE_DIR}")
-    target_link_libraries(inkdna2 PRIVATE "${INK_ROCBLAS_LIBRARY}")
+    target_compile_definitions(inkdna PRIVATE INK_ROCBLAS)
+    target_include_directories(inkdna PRIVATE "${INK_ROCBLAS_INCLUDE_DIR}")
+    target_link_libraries(inkdna PRIVATE "${INK_ROCBLAS_LIBRARY}")
     list(APPEND ink_hip_definitions -DINK_ROCBLAS)
 endif()
 
-# The C host loads a standalone HIP code object at runtime.
+# Embed the HIP code object in the executable. Retain the intermediate for replay probes.
 set(ink_code_object "${CMAKE_CURRENT_BINARY_DIR}/kernels.co")
 add_custom_command(
     OUTPUT "${ink_code_object}"
@@ -51,5 +53,7 @@ add_custom_command(
     COMMAND_EXPAND_LISTS
     VERBATIM
 )
-add_custom_target(inkdna2-kernels DEPENDS "${ink_code_object}")
-add_dependencies(inkdna2 inkdna2-kernels)
+set(ink_embedded_kernels "${CMAKE_CURRENT_BINARY_DIR}/embedded_kernels.c")
+configure_file(src/embedded_kernels.c.in "${ink_embedded_kernels}" @ONLY)
+set_source_files_properties("${ink_embedded_kernels}" PROPERTIES OBJECT_DEPENDS "${ink_code_object}")
+target_sources(inkdna PRIVATE "${ink_embedded_kernels}")

@@ -299,7 +299,11 @@ static void get_kernel(Engine *e, hipFunction_t *fn, const char *name) {
 }
 
 static void prepare_kernels(Engine *e, const char *path) {
-    HIP(hipModuleLoad(&e->module, path));
+    extern const unsigned char ink_kernels[];
+    if (path && *path)
+        HIP(hipModuleLoad(&e->module, path));
+    else
+        HIP(hipModuleLoadData(&e->module, ink_kernels));
 #define ENTRY(name) get_kernel(e, &e->kernels[K_##name], #name);
     KERNELS(ENTRY)
 #undef ENTRY

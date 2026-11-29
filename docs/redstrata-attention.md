@@ -95,7 +95,7 @@ available. The forced suffix for 64K is the same as for 16K. Use
 ```sh
 model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
 python3 tests/prepare-redstrata.py /path/to/RedStrata "$model" /tmp/tideglass-ids
-./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+./build/inkdna bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
   --context 65536 --batch 2048 --report-every 2048 --decode-report-every 32 \
   --prompt-ids /tmp/tideglass-ids/16384-prompt.csv \
   --decode-ids /tmp/tideglass-ids/16384-decode.csv

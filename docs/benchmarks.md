@@ -94,7 +94,7 @@ All three selected token 13. Over 200,058 final logits, the larger-tile build ha
 In the unprofiled 65,408-token prompt and 128-step decode run, the first two windows reached 526.19 and 505.44 prompt tokens/s. The final prompt window fell to 202.26 tokens/s, and mean prefill was 291.73 tokens/s. The four decode windows ranged from 13.56 to 21.23 tokens/s, with a mean of 16.92. This run filled all 65,536 positions. Both sustained throughput targets remain open. [Full benchmark log](results/rdna2-64k-sliding-blas.txt)
 
 ~~~sh
-INK_PROFILE=1 ./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
+INK_PROFILE=1 ./build/inkdna bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
   --prompt-tokens 4096 --batch 4096 --report-every 4096 -n 0 --dump-logits /tmp/inkdna2-4k.logits
 ~~~
 
@@ -103,8 +103,8 @@ INK_PROFILE=1 ./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/comm
 Bench mode repeats or truncates an input token stream to the requested prompt length. It times prompt processing from the first submitted batch through the last prompt logits when generation is requested. Decode counts completed model steps, including logits transfer and sampling overhead. Bench mode continues through end-of-generation tokens to measure the requested number of steps. Model load and tokenizer startup are outside both intervals. `--report-every` sets prefill windows, and `--decode-report-every` sets decode windows.
 
 ```sh
-./run.sh bench --prompt-tokens 1024 --batch 1024 -n 64
-./run.sh bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
+./build/inkdna bench --prompt-tokens 1024 --batch 1024 -n 64
+./build/inkdna bench --adaptive-kv --blas-prefill --file /usr/share/common-licenses/GPL-3 \
   --prompt-tokens 65408 --batch 4096 -n 128 --report-every 4096 --decode-report-every 32
 ```
 
@@ -155,7 +155,7 @@ The decode mean excludes that setup. Each length has one trial.
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+./build/inkdna bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
   --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
   --prompt-tokens 2048 --batch 2048 --report-every 2048 --decode-report-every 32 -n 128
 ```
@@ -164,7 +164,7 @@ Use `--prompt-tokens 16384` for the 16K replay.
 
 Both installed models passed GPU quant checks against original
 InkDNA's ggml, with zero sampled scalar or octet decoding error.
-For the 23-token multilingual prompt from `tests/verify-inference.sh`,
+For the 23-token multilingual prompt from `src/verify.c`,
 DASLab batch 1 and batch 32 logits agreed to a maximum absolute error
 of 0.0000213. With the same GGUF and prompt IDs, original InkDNA
 (`9bd161a2a0dc7318613f258b376cd02adced8359`, full GPU offload,
@@ -175,7 +175,7 @@ absolute difference was 0.8629.
 
 ### DASLab inference regression
 
-`./tests/verify-inference.sh` uses the DASLab GGUF with an empty
+`./build/inkdna test inference` uses the DASLab GGUF with an empty
 4,096-token context, 23 raw prompt tokens, and batches of 1 and 32
 for the FP32 logit check. The maximum difference across 200,058
 logits was 0.0000212193. Batch-one graph replay matched the
@@ -184,7 +184,7 @@ completion matched original InkDNA. FP32 adaptive KV also matched
 the completion and recorded all 48 visits with eight expert selections
 per processed token. With Q8_0 global and FP32 sliding KV, staged
 and device-only placement produced identical first-step logits and
-generated text. `./tests/verify-quant.sh` found zero absolute error
+generated text. `./build/inkdna test quant` found zero absolute error
 for sampled scalar and octet decoding across all 15 DASLab tensor
 formats against original InkDNA's ggml.
 
@@ -239,7 +239,7 @@ length has one unprofiled observation.
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+./build/inkdna bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
   --q8-kv --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
   --prompt-tokens 16384 --batch 2048 --report-every 2048 --decode-report-every 32 -n 128
 ```
@@ -506,7 +506,7 @@ the measured configuration that passes the sustained decode target.
 The two builds produced bit-identical prompt logits and matching
 text for eight greedy tokens on DASLab. The raw prompt was 50
 newline-terminated copies of the multilingual prompt in
-`tests/verify-inference.sh` (1,200 tokens). The run used empty
+`src/verify.c` (1,200 tokens). The run used empty
 initial context, 4,096 capacity, batch 512, global Q8_0 and sliding
 FP32 KV, the same three environment settings as below, and native
 projections. A separate synthetic check matched attention output
@@ -515,7 +515,7 @@ bit for bit at up to 65,408 prior positions and 128 queries.
 ```sh
 INK_ROCBLAS=1 ./build.sh
 INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
-  ./run.sh bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  ./build/inkdna bench --model "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
   --q8-kv --adaptive-kv --blas-prefill --file LICENSE --context 65536 \
   --prompt-tokens 65408 --batch 2048 --report-every 2048 \
   --decode-report-every 32 -n 128 > /tmp/inkdna2-flash-64k.log 2>&1
@@ -588,7 +588,7 @@ trial averaged five read and merge calls.
 [Attention probe](results/rdna2-q8-prefill-query-tile-probe.txt)
 
 The Unsloth UD-Q2_K_XL regression used 50 newline-terminated copies
-of the multilingual prompt in `tests/verify-inference.sh` (1,200
+of the multilingual prompt in `src/verify.c` (1,200
 tokens), followed by eight greedy outputs. It started with empty
 context at capacity 4,096 with batch 512, global Q8_0 and sliding
 FP32 KV, native projections, `INK_KV_DEVICE_TOKENS=0`, and the
@@ -615,14 +615,15 @@ git archive bd2d8b7 | tar -x -C "$work/baseline"
 INK_ROCBLAS=1 "$work/baseline/build.sh"
 INK_ROCBLAS=1 ./build.sh
 model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
-./run.sh tokenize --model "$model" --raw --file LICENSE |
+./build/inkdna tokenize --model "$model" --raw --file LICENSE |
   python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
   > "$work/decode.ids"
 for name in baseline updated repeat; do
   tree="$work/baseline"
-  if [ "$name" = updated ]; then tree=.; fi
+  launcher="$tree/run.sh"
+  if [ "$name" = updated ]; then launcher=./build/inkdna; fi
   INK_KV_DEVICE_TOKENS=275 INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
-    "$tree/run.sh" bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+    "$launcher" bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
     --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984 --report-every 1984 \
     --decode-report-every 32 --decode-ids "$work/decode.ids" \
     --dump-logits "$work/$name.logits" --record-experts "$work/$name.experts" \
@@ -729,7 +730,7 @@ for name in control1 combined1 control2 combined2; do
     combined*) export INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 ;;
   esac
   INK_KV_DEVICE_TOKENS=275 INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
-    ./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+    ./build/inkdna bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
     --file LICENSE --context 65536 --prompt-tokens 3968 --batch 1984 \
     --report-every 1984 -n 0 --dump-logits "/tmp/inkdna2-experts-$name.logits" \
     --record-experts "/tmp/inkdna2-experts-$name.experts" \
@@ -749,12 +750,12 @@ and a 135 MiB shared staging buffer.
 INK_ROCBLAS=1 ./build.sh
 work=$(mktemp -d)
 model="$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
-./run.sh tokenize --model "$model" --raw --file LICENSE |
+./build/inkdna tokenize --model "$model" --raw --file LICENSE |
   python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
   > "$work/decode.ids"
 INK_EXPERT_TRANSPOSE=1 INK_EXPERT_COMPACT=1 INK_KV_DEVICE_TOKENS=275 \
   INK_Q8_FLASH_F16=1 INK_Q8_DECODE_TILE=1 INK_Q8_DECODE_SPAN=384 \
-  ./run.sh bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
+  ./build/inkdna bench --model "$model" --q8-kv --adaptive-kv --blas-prefill \
   --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984 \
   --report-every 1984 --decode-report-every 32 --decode-ids "$work/decode.ids" \
   > "$work/combined-64k.log" 2>&1
@@ -829,9 +830,9 @@ args=(bench --model "$model" --q8-kv --adaptive-kv --blas-prefill
       --file LICENSE --context 65536 --prompt-tokens 65408 --batch 1984
       --report-every 1984 --decode-report-every 32)
 INK_Q8_PREFILL_REPLAY="$work/baseline/build/kernels.co" INK_Q8_PREFILL_REPLAY_AT=64512 \
-  ./run.sh "${args[@]}" -n 0 > "$work/replay.log" 2>&1
+  ./build/inkdna "${args[@]}" -n 0 > "$work/replay.log" 2>&1
 INK_PROFILE_ATTENTION=1 INK_PROFILE_EXPERTS=1 \
-  ./run.sh "${args[@]}" -n 0 > "$work/profile.log" 2>&1
+  ./build/inkdna "${args[@]}" -n 0 > "$work/profile.log" 2>&1
 ```
 
 ### Coalesced value tiles and tuned register allocation
@@ -875,12 +876,12 @@ the current logits. The CLI now keeps the peak logit in a scalar
 during the vocabulary scan. It preserves the first index on ties.
 
 ```sh
-./run.sh tokenize --model "$model" --raw --file LICENSE |
+./build/inkdna tokenize --model "$model" --raw --file LICENSE |
   python3 -c 'import sys; ids = sys.stdin.read().split(); print(*(ids[i % len(ids)] for i in range(65408, 65536)))' \
   > "$work/decode.ids"
 "$work/sixteen/run.sh" "${args[@]}" --temperature 0 -n 128 > "$work/greedy-control.log" 2>&1
-./run.sh "${args[@]}" --decode-ids "$work/decode.ids" > "$work/forced.log" 2>&1
-./run.sh "${args[@]}" --temperature 0 -n 128 > "$work/greedy.log" 2>&1
+./build/inkdna "${args[@]}" --decode-ids "$work/decode.ids" > "$work/forced.log" 2>&1
+./build/inkdna "${args[@]}" --temperature 0 -n 128 > "$work/greedy.log" 2>&1
 ./tests/check-bench.py "$work/forced.log"
 ./tests/check-bench.py "$work/greedy.log"
 ```

@@ -10,19 +10,19 @@ Install CMake 3.21 or newer, Ninja, a C23 compiler with the C23 standard headers
 
 ```sh
 ./build.sh
-./run.sh 64k -p 'Write a minimal HTML page with the title Hello.'
-./run.sh 64k-low-scratch --file prompt.txt -n 128
-./run.sh 64k-long --file large-prompt.txt -n 128
+./build/inkdna 64k -p 'Write a minimal HTML page with the title Hello.'
+./build/inkdna 64k-low-scratch --file prompt.txt -n 128
+./build/inkdna 64k-long --file large-prompt.txt -n 128
 ```
 
-`build.sh` configures and builds with CMake and Ninja. `run.sh` starts the existing build. You can also invoke them directly:
+`build.sh` configures and builds with CMake and Ninja. You can also invoke them directly:
 
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional rocBLAS build. CMake writes `inkdna2` and `kernels.co` to the build directory.
+Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional rocBLAS build. CMake writes `inkdna` to the build directory with its HIP kernels embedded. `INK_KERNELS` can select a separate code object for experiments.
 
 | Preset | Total context | Maximum prefill microbatch |
 | --- | ---: | ---: |
@@ -31,7 +31,7 @@ Pass `-DINK_ROCBLAS=ON` to the CMake configure command to enable the optional ro
 | `64k-long` | 65,536 | 1,024 (adaptive KV for decode) |
 | `64k-fast` | 65,536 | 4,096 (adaptive KV and optional rocBLAS) |
 
-Place `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` in `~/.models`. Both `./run.sh` and the binary default to that path. For a file stored elsewhere, pass `--model PATH` or set `INK_MODEL`. Run `./run.sh --help` for the full CLI. Run `./run.sh` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
+Place `Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf` in `~/.models`. The binary defaults to that path. For a file stored elsewhere, pass `--model PATH` or set `INK_MODEL`. Run `./build/inkdna --help` for the full CLI. Run `./build/inkdna` for an interactive prompt, use `--file -` to read from stdin, or add `--raw` for base completion. Use `--temperature 0` for greedy generation.
 
 The context size counts both prompt and generated tokens. Generation stops at the context limit. By default, the weights stay on the GPU and excess FP32 full-attention cache rows are mapped from RAM. Use `--adaptive-kv` to move the full KV cache to VRAM before a generation that would use mapped cache rows. `--gpu-kv` places the entire cache in VRAM from startup. Placement changes retain the original packed weights and the selected KV precision.
 
@@ -64,7 +64,7 @@ With rocBLAS development files and the applicable RDNA2 kernel library installed
 
 ```sh
 INK_ROCBLAS=1 ./build.sh
-./run.sh 64k-fast --file large-prompt.txt -n 128
+./build/inkdna 64k-fast --file large-prompt.txt -n 128
 ```
 
 This uses FP32 BLAS for large dense and expert projections and qualifying full and sliding-window attention slices. The custom kernels handle smaller workloads and generation.
@@ -74,10 +74,10 @@ For rocBLAS expert prefill, set `INK_EXPERT_TRANSPOSE=1` to unpack weights direc
 ## Verify and benchmark
 
 ```sh
-./tests/verify-inference.sh
-./tests/verify-quant.sh
-./run.sh bench --prompt-tokens 2048 --batch 1024 -n 128
-./run.sh bench --file LICENSE \
+./build/inkdna test inference
+./build/inkdna test quant
+./build/inkdna bench --prompt-tokens 2048 --batch 1024 -n 128
+./build/inkdna bench --file LICENSE \
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
