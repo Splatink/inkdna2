@@ -80,7 +80,7 @@ INK_MODEL="$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf" ./tests/verify-quant.sh
   --prompt-tokens 65408 --batch 1024 -n 128 --report-every 1024 --decode-report-every 32
 ```
 
-The quantization check defaults to DASLab and uses the original InkDNA checkout as a test oracle. Set `INK_REF` to its built engine directory and `INK_MODEL` to test another quant. The runtime has no dependency on that checkout.
+The inference check defaults to the Unsloth UD-Q2_K_XL regression model. The quantization check defaults to DASLab and uses the original InkDNA checkout as a test oracle. Set `INK_REF` to its built engine directory and `INK_MODEL` to test another quant. The runtime has no dependency on that checkout.
 
 For fixed token workloads, pass `--prompt-ids PATH` and `--decode-ids PATH`
 to `bench`. Both accept comma-separated or whitespace-separated token IDs.

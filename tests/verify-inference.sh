@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export INK_MODEL="${INK_MODEL:-$HOME/.models/Inkling-2-Mini-UD-Q2_K_XL.gguf}"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 prompt='The quick brown fox jumps over the lazy dog. Καλημέρα — café 日本語 🚀'
