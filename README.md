@@ -2,7 +2,7 @@
 
 An independent C23 inference engine for Inkling 2 Mini on the AMD Radeon RX 6750 XT. It uses its own GGUF reader, tokenizer, inference scheduler, and wave32 HIP kernels. [DASLab GSQ-RCO IQ3_S model](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)
 
-**Performance status.** The default rocBLAS `serve` configuration processed two 65,408-token prompts from empty context and returned 128 greedy tokens per request on the RX 6750 XT with DASLab IQ3_S. With batch 2,048, global Q8_0 and sliding FP32 KV, mean prefill was 386.88–387.35 tokens/s and mean decode was 25.13–25.18 tokens/s. The slowest windows measured 307.98 and 25.02 tokens/s respectively. End-to-end time was 175–176 s versus 224 s on the former 1,024-token default with fixed KV placement. The 500 prompt tokens/s target remains open. [64K API benchmark and commands](docs/benchmarks.md#full-64k-api-requests) · [Session handoff](HANDOFF.md)
+**Performance status.** The default rocBLAS `serve` configuration processed two 65,408-token prompts from empty context and returned 128 greedy tokens per request on the RX 6750 XT with DASLab IQ3_S. With batch 2,048, global Q8_0 and sliding FP32 KV, mean prefill was 386.88–387.35 tokens/s and mean decode was 25.13–25.18 tokens/s. The slowest windows measured 307.98 and 25.02 tokens/s respectively. End-to-end time was 175–176 s versus 224 s on the former 1,024-token default with fixed KV placement. The 500 prompt tokens/s target remains open. [64K API benchmark and commands](docs/benchmarks.md#full-64k-api-requests) · [Session handoff](HANDOFF.md) · [OpenCode comparison](#opencode): an installed llama.cpp server is currently faster on matched runs and needs investigation.
 
 ## Run
 
@@ -127,17 +127,33 @@ workspace or merge it into your existing OpenCode 2 configuration. Set
 
 New sessions default to `inkling-quick`. It asks Inkling to group related
 reads, run one focused verification pass, and finish when the task is done.
-Inkling defaults to `minimal` reasoning. OpenCode allows up to 12 model steps
-per user turn with this agent and reserves the final step for a summary.
-Choose `inkling-quick` explicitly in an existing session. For work that
-needs more steps and deeper reasoning, choose `build` and the `high` variant:
+Inkling defaults to `minimal` reasoning. OpenCode allows up to 64 model steps
+per user turn with this agent and reserves the final step for a summary, and
+responses can use up to 32,768 output tokens. Tighter limits cut tool calls
+short in earlier sessions. Choose `inkling-quick` explicitly in an existing
+session. For work that needs deeper reasoning, choose `build` and the `high`
+variant:
 
 ```sh
 opencode run --agent build --model 'inkdna/inkling-2-mini#high' 'Your task'
 ```
 
+**Current comparison.** On matched OpenCode workloads the installed ROCm
+`llama.cpp` server below is faster than this engine and should be
+investigated. It uses the same GGUF, model alias and endpoint as this
+example. Check its actual prompt reuse in the server logs before attributing
+the gap:
+
+```sh
+llama serve -m "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --host 127.0.0.1 --port 3987 --alias inkling-2-mini \
+  -c 65536 -np 1 -b 2048 -fa on -ctk q8_0 -ctv q8_0 \
+  --jinja --reasoning-format deepseek --reasoning-effort minimal --cache-prompt
+```
+
 [OpenCode agents and step limits](https://opencode.ai/docs/agents/#steps) ·
 [Model settings and variants](https://opencode.ai/docs/models/#variants) ·
+[llama.cpp comparison](HANDOFF.md#llamacpp-comparison) ·
 [Website session timings](docs/benchmarks.md#opencode-website-sessions)
 
 ## Test a local prompt

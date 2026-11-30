@@ -13,7 +13,9 @@ throughput](#next-milestone-performance-experiments) after that, followed by
 the [128K engine profile and launch menu](#following-milestone-128k-profile-and-launch-menu).
 Use the current serving build and the tuned 64K results in the
 [session checkpoint](#session-checkpoint) as controls. Follow the serving
-promotion rule in [AGENTS.md](AGENTS.md).
+promotion rule in [AGENTS.md](AGENTS.md). The recorded
+[llama.cpp comparison](#llamacpp-comparison) is currently faster than this
+engine on matched OpenCode workloads; investigate that gap alongside reuse.
 
 ```sh
 ./build.sh
@@ -87,6 +89,14 @@ Start with one retained sequence in the existing single-request server.
    the commands and results in [benchmarks.md](docs/benchmarks.md).
 
 ### llama.cpp comparison
+
+**Current finding.** On matched OpenCode workloads the installed ROCm
+`llama.cpp` server started with the command below is faster than InkDNA2 and
+should be investigated. Do not assume a single cause. Check actual prompt
+reuse in the llama.cpp logs, then compare its Q8_0 K and V on sliding
+attention, flash attention, and the 512-token physical microbatch behind
+`-b 2048` on matched runs. Record commands, timings and cache hits in
+[benchmarks.md](docs/benchmarks.md) before drawing engine-level conclusions.
 
 With port 3987 free, run the installed ROCm `llama` with the same GGUF and
 OpenCode endpoint. The example configuration uses the alias below as its API
