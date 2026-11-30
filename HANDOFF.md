@@ -7,8 +7,10 @@ engine and wave32 HIP kernels. The performance targets are at least
 65,536 tokens of context, with 500 prompt tokens/s and 25 generated
 tokens/s sustained as the context fills.
 
-The next milestone is [sustained 64K prefill throughput](#next-milestone-performance-experiments).
-The following milestone adds a [128K engine profile and launch menu](#following-milestone-128k-profile-and-launch-menu).
+The top priority is [cross-request prompt prefix reuse](#top-priority-cross-request-prompt-prefix-reuse)
+for OpenCode and other tool-using clients. Resume [sustained 64K prefill
+throughput](#next-milestone-performance-experiments) after that, followed by
+the [128K engine profile and launch menu](#following-milestone-128k-profile-and-launch-menu).
 Use the current serving build and the tuned 64K results in the
 [session checkpoint](#session-checkpoint) as controls. Follow the serving
 promotion rule in [AGENTS.md](AGENTS.md).
@@ -54,14 +56,63 @@ test covers stream framing, tool round trips, and fresh context between
 requests. A live OpenCode run verified streamed reasoning and text.
 [API configuration and smoke tests](README.md#use-the-api)
 
+## Top priority: cross-request prompt prefix reuse
+
+`job_start` in `src/server.c` calls `engine_reset` for every request, so
+each OpenCode tool result triggers prefill of the full supplied conversation.
+Keep the existing API. Match the new request's rendered token IDs against
+the retained sequence and prefill only the suffix after a reusable boundary.
+Start with one retained sequence in the existing single-request server.
+
+1. Track tokens actually submitted to the engine, including decode tokens.
+   A sampled tool or stop token can appear at the end of a reply without
+   being submitted. Treat a prefix as reusable only when global KV,
+   sliding-window KV, convolution history and the position for every visit
+   match that boundary. For an exact repeat, preserve the matching logits or
+   replay enough of the suffix to compute them. Fall back to fresh prefill
+   when a valid boundary is unavailable.
+2. Measure reuse through real tool histories, including how the chat
+   template reserializes assistant tool calls and thinking. Cover appended
+   history, exact repeats, edits, shortening, interleaved clients, canceled
+   requests and adaptive KV migration. Preserve the reusable state across
+   decode-to-prefill transitions where it fits. Track reload and restore
+   separately if migration still requires rebuilding the engine.
+3. Compare warm and fresh greedy logits, token IDs and tool round trips.
+   Run `python3 tests/test-api.py` and matched multi-turn sequences at
+   2K, 16K and near 64K. Record total prompt, prefix reused, suffix actually
+   evaluated, prior context, batch, output length, cache precision, VRAM and
+   host placement, phase windows, and end-to-end latency. Use server timings
+   for prefill and first sampled token. OpenCode can record first output only
+   after a complete tool call arrives. Promote the verified winner and keep
+   the commands and results in [benchmarks.md](docs/benchmarks.md).
+
+### llama.cpp comparison
+
+With port 3987 free, run the installed ROCm `llama` with the same GGUF and
+OpenCode endpoint. The example configuration uses the alias below as its API
+model ID.
+
+```sh
+llama serve -m "$HOME/.models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf" \
+  --host 127.0.0.1 --port 3987 --alias inkling-2-mini \
+  -c 65536 -np 1 -b 2048 -fa on -ctk q8_0 -ctv q8_0 \
+  --jinja --reasoning-format deepseek --reasoning-effort minimal --cache-prompt
+```
+
+The installed build defaults to automatic GPU fitting and a 512-token
+physical microbatch. llama.cpp applies its Q8_0 settings to both K and V,
+including sliding attention. InkDNA2 uses FP32 for sliding attention.
+Use the same OpenCode agent, model variant and task on both servers, and
+check the actual prompt reuse in the llama.cpp logs.
+[llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
 ## Next milestone: performance experiments
 
 Sustain 500 prompt tokens/s as the default server fills its 64K context
 while maintaining at least 25 decode tokens/s. The last prefill window
 of 1,920 tokens took about 6.23 s at 308 tokens/s. The target budget is
 3.84 s. Profile that window and reduce the cost of global attention and
-expert GEMMs. For coding sessions, also eliminate the roughly 1.2 s
-engine reload that the next request pays after KV migration.
+expert GEMMs.
 
 The [serving benchmark record](docs/benchmarks.md#serving-batch-and-kv-placement)
 covers batches 1,024, 1,536, 1,984 and 2,048 at 2K and 16K. The 2,048-token
@@ -99,13 +150,6 @@ and matched controls for each kernel change.
    capacity. Keep the transposed unpack and FP32 math when testing changes
    to expert buffer reuse. Record unpack and GEMM time, padded rows,
    and placement.
-3. Eliminate the engine reload after adaptive decode. Compare a long
-   request followed by short requests against both serving controls.
-   Also compare fixed and adaptive placement at the same 2,048-token
-   batch to isolate migration. Record prefill, time to first token,
-   decode, and VRAM and host placement. Include migration and any engine
-   reload in the API timings.
-
 Run separate profiled and unprofiled trials. Screen with 2K and 16K prompts
 and confirm with repeated 65,408-token prompts and 128 decode steps from
 empty context. Keep fixed-ID and greedy runs separate. Record cache
