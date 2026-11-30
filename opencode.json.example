@@ -1,6 +1,15 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "inkdna/inkling-2-mini",
+  "default_agent": "inkling-quick",
+  "agents": {
+    "inkling-quick": {
+      "description": "Implement and verify small, well-scoped changes",
+      "mode": "primary",
+      "steps": 12,
+      "system": "Complete the user's request directly. Start with the smallest set of files needed for the task and group related reads. For a small change, use the relevant entry points and documentation, then implement. Verify the requested behavior in one focused pass using tools already available. If a check uncovers a defect, fix it and rerun the affected check. If verification requires unavailable tooling, use a readily available alternative or report the gap. Stop using tools when the requested deliverable is complete and the relevant checks pass. Summarize the result briefly and report any unfinished work."
+    }
+  },
   "providers": {
     "inkdna": {
       "name": "InkDNA",
@@ -12,6 +21,9 @@
       "models": {
         "inkling-2-mini": {
           "name": "Inkling 2 Mini",
+          "settings": {
+            "reasoningEffort": "minimal"
+          },
           "capabilities": {
             "tools": true,
             "input": ["text"],

@@ -259,6 +259,27 @@ for config in '4 1024' '2 1024' '8 1024' '4 512' '4 1536'; do
 done
 ```
 
+## OpenCode website sessions
+
+Local OpenCode session records from November 29–30, 2026 show how repeated
+tool calls affect elapsed time. The runs used the built-in `build` agent.
+Prompt and output columns are OpenCode's session totals across requests.
+InkDNA2 prefills the supplied history from empty KV on each request.
+
+| Effort selection | Outcome | Elapsed | Tool calls | Prompt tokens | Output tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `low` | Completed | 20.9 min | 11 | 267,073 | 16,385 |
+| Server default | Failed | 423.0 min | 158 | 5,820,128 | 290,144 |
+| `medium` | Interrupted | 97.8 min | 40 | 1,357,918 | 46,483 |
+
+In the low-effort run, the 12 recorded assistant steps spent 16.6 minutes
+waiting for their first output tokens. In the medium-effort run, the model
+started writing the page at 15.6 minutes and later tried several browser
+and screenshot commands. The prompts, workspace state, and skill selection
+varied across runs, and the session records lack server batch and KV settings.
+The `inkling-quick` example is intended to reduce the number and size of those
+requests. Its website completion time has yet to be measured.
+
 ## Historical benchmarks
 
 | Run | Context capacity | Prompt / decode tokens | Microbatch | Prefill tokens/s | Decode tokens/s |

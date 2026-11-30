@@ -119,6 +119,27 @@ The engine runs one inference request at a time and queues up to eight
 more. Each request starts with fresh context. Run the HTTP smoke test
 against a running server with `python3 tests/test-api.py`.
 
+### OpenCode
+
+Copy [opencode.json.example](opencode.json.example) to `opencode.json` in your
+workspace or merge it into your existing OpenCode 2 configuration. Set
+`INK_API_KEY` in OpenCode's environment if the server requires it.
+
+New sessions default to `inkling-quick`. It asks Inkling to group related
+reads, run one focused verification pass, and finish when the task is done.
+Inkling defaults to `minimal` reasoning. OpenCode allows up to 12 model steps
+per user turn with this agent and reserves the final step for a summary.
+Choose `inkling-quick` explicitly in an existing session. For work that
+needs more steps and deeper reasoning, choose `build` and the `high` variant:
+
+```sh
+opencode run --agent build --model 'inkdna/inkling-2-mini#high' 'Your task'
+```
+
+[OpenCode agents and step limits](https://opencode.ai/docs/agents/#steps) ·
+[Model settings and variants](https://opencode.ai/docs/models/#variants) ·
+[Website session timings](docs/benchmarks.md#opencode-website-sessions)
+
 ## Test a local prompt
 
 Use `inkdna prompt` for plain output on stdout and `--file -` to read
